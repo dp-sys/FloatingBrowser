@@ -53,6 +53,9 @@ class FloatingBrowserService : Service() {
         const val CALCULATOR_URL = "https://calculator-lite.local/"
     }
 
+    private enum class InternalPage { BOOKMARKS, CALCULATOR }
+
+    private var internalPage: InternalPage? = null
     private lateinit var wm: WindowManager
     private lateinit var params: WindowManager.LayoutParams
     private var root: FrameLayout? = null
@@ -119,11 +122,11 @@ class FloatingBrowserService : Service() {
         val view = FrameLayout(this).apply {
             background = android.graphics.drawable.GradientDrawable().apply {
                 setColor(Color.WHITE)
-                cornerRadius = d(4).toFloat()
+                cornerRadius = d(8).toFloat()
             }
             foreground = android.graphics.drawable.GradientDrawable().apply {
                 setColor(Color.TRANSPARENT)
-                cornerRadius = d(4).toFloat()
+                cornerRadius = d(8).toFloat()
                 setStroke(d(1), Color.BLACK)
             }
             clipToOutline = true
@@ -178,6 +181,10 @@ class FloatingBrowserService : Service() {
                 }
 
                 override fun onPageFinished(view: WebView, url: String) {
+                    when {
+                        url.startsWith(BOOKMARKS_URL) -> internalPage = InternalPage.BOOKMARKS
+                        url.startsWith(CALCULATOR_URL) -> internalPage = InternalPage.CALCULATOR
+                    }
                     applyPageZoom(view)
                     address.text = pageTitle(view.title, url)
                     cookies.flush()
@@ -525,20 +532,18 @@ class FloatingBrowserService : Service() {
             parent.findViewWithTag<View>("menu_dismiss")?.let { parent.removeView(it) }
         }
         dismiss.setOnClickListener { closeMenu() }
-        fun item(name: String, enabled: Boolean = true, f: () -> Unit) = TextView(this).apply {
+        fun item(name: String, f: () -> Unit) = TextView(this).apply {
             text = name; textSize = 14f; setTextColor(Color.rgb(235, 238, 242)); gravity = Gravity.CENTER_VERTICAL
             setPadding(d(8), 0, d(8), 0)
-            isEnabled = enabled
-            alpha = if (enabled) 1f else 0.45f
-            setOnClickListener { if (enabled) { f(); closeMenu() } }
+            setOnClickListener { f(); closeMenu() }
             menu.addView(this, LinearLayout.LayoutParams(d(180), d(34)))
         }
         item("Home") { loadHome(page) }
         item("Back") { goBack(page) }
         item("Forward") { if (page.canGoForward()) page.goForward() }
         item("Reload") { page.reload() }
-        item("Add bookmark", enabled = !isBookmarksPage(page) && !isCalculatorPage(page)) {
-            bookmarkEditor(parent, page)
+        if (shouldShowAddBookmark(page)) {
+            item("Add bookmark") { bookmarkEditor(parent, page) }
         }
         menu.addView(CheckBox(this).apply {
             text = "Desktop mode"; textSize = 14f; setTextColor(Color.rgb(235, 238, 242)); isChecked = desktop
@@ -578,7 +583,16 @@ class FloatingBrowserService : Service() {
         else -> title.orEmpty()
     }
 
-    private fun isCalculatorPage(page: WebView) = page.url?.startsWith(CALCULATOR_URL) == true
+    private fun isCalculatorPage(page: WebView) =
+        internalPage == InternalPage.CALCULATOR || page.url?.startsWith(CALCULATOR_URL) == true
+
+    private fun shouldShowAddBookmark(page: WebView): Boolean {
+        val url = page.url ?: return false
+        return url.isNotBlank() &&
+            !url.startsWith("about:blank", ignoreCase = true) &&
+            !isBookmarksPage(page) &&
+            !isCalculatorPage(page)
+    }
 
     private fun goBack(page: WebView) {
         if (hideWebKeyboard(page)) return
@@ -625,11 +639,11 @@ class FloatingBrowserService : Service() {
         dim.setOnClickListener { dismiss() }
         panel.addView(TextView(this).apply {
             text = "Close browser?"
-            textSize = 18f
+            textSize = 16f
             setTextColor(Color.DKGRAY)
             gravity = Gravity.CENTER
             setTypeface(android.graphics.Typeface.DEFAULT_BOLD)
-        }, LinearLayout.LayoutParams(-1, d(50)))
+        }, LinearLayout.LayoutParams(-1, d(44)))
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -641,15 +655,17 @@ class FloatingBrowserService : Service() {
             }
         actions.addView(button("No", Color.WHITE) { dismiss() }.apply {
             textSize = 15f
-            background = actionBackground(Color.rgb(76, 175, 80), Color.rgb(46, 125, 50))
-        }, LinearLayout.LayoutParams(0, d(42), 1f))
+            setTypeface(android.graphics.Typeface.DEFAULT_BOLD)
+            background = actionBackground(Color.rgb(46, 125, 50), Color.rgb(27, 94, 32))
+        }, LinearLayout.LayoutParams(0, d(38), 1f))
         actions.addView(button("Close", Color.WHITE) { stopSelf() }.apply {
             textSize = 15f
-            background = actionBackground(Color.rgb(220, 50, 47), Color.rgb(183, 28, 28))
-        }, LinearLayout.LayoutParams(0, d(42), 1f))
-        panel.addView(actions, LinearLayout.LayoutParams(-1, d(42)))
+            setTypeface(android.graphics.Typeface.DEFAULT_BOLD)
+            background = actionBackground(Color.rgb(183, 28, 28), Color.rgb(142, 20, 20))
+        }, LinearLayout.LayoutParams(0, d(38), 1f))
+        panel.addView(actions, LinearLayout.LayoutParams(-1, d(38)))
         parent.addView(dim, FrameLayout.LayoutParams(-1, -1))
-        parent.addView(panel, FrameLayout.LayoutParams(d(210), -2, Gravity.CENTER))
+        parent.addView(panel, FrameLayout.LayoutParams(d(190), -2, Gravity.CENTER))
         dim.animate().alpha(1f).setDuration(150).start()
         panel.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f).setDuration(180)
             .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
@@ -690,7 +706,7 @@ class FloatingBrowserService : Service() {
                     .appendPath("search").appendQueryParameter("q", typed).build().toString()
             }
             close()
-            if (url != null) page.loadUrl(url)
+            if (url != null && !handleInternalNavigation(page, url)) page.loadUrl(url)
         }
         input.setOnEditorActionListener { _, _, _ -> submit(); true }
         input.setOnFocusChangeListener { _, focused -> if (!focused) close() }
@@ -733,16 +749,24 @@ class FloatingBrowserService : Service() {
             .apply()
     }
 
-    private fun isBookmarksPage(page: WebView) = page.url?.startsWith(BOOKMARKS_URL) == true
+    private fun isBookmarksPage(page: WebView) =
+        internalPage == InternalPage.BOOKMARKS || page.url?.startsWith(BOOKMARKS_URL) == true
 
     private fun handleInternalNavigation(page: WebView, url: String): Boolean {
         val uri = Uri.parse(url)
-        val host = uri.host ?: return false
+        val host = uri.host
+        if (host == null) {
+            internalPage = null
+            return false
+        }
         if (host.equals("calculator-lite.local", ignoreCase = true)) {
             if (uri.path.isNullOrEmpty() || uri.path == "/") loadCalculator(page)
             return true
         }
-        if (!host.equals("bookmarks.local", ignoreCase = true)) return false
+        if (!host.equals("bookmarks.local", ignoreCase = true)) {
+            internalPage = null
+            return false
+        }
 
         val segments = uri.pathSegments
         if (segments.getOrNull(0) != "_bookmark") {
@@ -775,6 +799,7 @@ class FloatingBrowserService : Service() {
     }
 
     private fun loadHome(page: WebView) {
+        internalPage = InternalPage.BOOKMARKS
         fun safe(value: String) = android.text.TextUtils.htmlEncode(value)
         val rows = mutableListOf<Pair<Int?, Pair<String, String>>>()
         bookmarks().forEachIndexed { index, bookmark -> rows.add(index to bookmark) }
@@ -793,7 +818,7 @@ class FloatingBrowserService : Service() {
                 """
             <div class="bookmark-row">
               <a class="bookmark" href="${safe(url)}">${safe(name)}</a>
-              <details class="bookmark-options">
+              <details class="bookmark-options" ontoggle="bookmarkOptionsToggled(this)">
                 <summary aria-label="Bookmark options"></summary>
                 <div class="bookmark-actions">
                   <div class="bookmark-url-display" title="${safe(url)}">${safe(url)}</div>
@@ -836,19 +861,21 @@ class FloatingBrowserService : Service() {
                 list-style:none; outline:none; -webkit-tap-highlight-color:transparent; }
               .help summary:focus { outline:none; }
               .help summary::-webkit-details-marker { display:none; }
-              .help summary::after { content:"⌄"; position:absolute; right:0; }
-              .help[open] summary::after { content:"⌃"; }
+              .help summary::after { content:""; position:absolute; top:50%; right:2px; width:6px; height:6px;
+                border-right:1.5px solid #555555; border-bottom:1.5px solid #555555;
+                transform:translateY(-50%) rotate(45deg); transition:transform 160ms ease; }
+              .help[open] summary::after { transform:translateY(-50%) rotate(225deg); }
               .help table { width:100%; margin-top:8px; border-collapse:collapse; text-align:left; font-size:12px; }
               .help th, .help td { padding:4px 3px; vertical-align:top; border-top:1px solid #eeeeee; }
               .help th:first-child, .help td:first-child { width:34%; }
-              .bookmark-row { position:relative; margin:0 0 8px; }
+              .bookmark-row { position:relative; margin:0 0 8px; border-radius:8px;
+                box-shadow:0 1px 3px rgba(0,0,0,.12); }
               .bookmark-row:focus-within { z-index:5; }
               .bookmark { display:block; min-width:0; margin:0; padding:10px 50px 10px 12px; background:#ffffff; color:#303030;
-                text-decoration:none; font-size:14px; border-radius:8px; border-left:4px solid #f59e0b;
-                box-shadow:0 1px 3px rgba(0,0,0,.12); }
-              .bookmark-options { position:absolute; top:0; right:0; width:38px; margin:0;
-                border-radius:0 8px 8px 0; box-shadow:0 1px 3px rgba(0,0,0,.12); }
-              .bookmark-options summary { display:flex; width:38px; height:38px; align-items:center; justify-content:center;
+                text-decoration:none; font-size:14px; border-radius:8px; border-left:4px solid #f59e0b; }
+              .bookmark-options { position:absolute; top:0; right:0; bottom:0; width:38px; margin:0;
+                border-radius:0 8px 8px 0; }
+              .bookmark-options summary { display:flex; width:38px; height:100%; align-items:center; justify-content:center;
                 cursor:pointer; list-style:none; color:#303030; background:#ffffff; border-radius:0 8px 8px 0; }
               .bookmark-options summary::-webkit-details-marker { display:none; }
               .bookmark-options summary::after { content:""; width:8px; height:8px; border-right:2px solid #555555;
@@ -898,6 +925,11 @@ class FloatingBrowserService : Service() {
                 panel.querySelector(".bookmark-save").hidden = true;
                 panel.querySelector(".bookmark-cancel").hidden = true;
               }
+              function bookmarkOptionsToggled(details) {
+                if (details.open) return;
+                var cancelButton = details.querySelector(".bookmark-cancel");
+                if (cancelButton && !cancelButton.hidden) cancelBookmark(cancelButton);
+              }
               function saveBookmark(button, index) {
                 var panel = button.closest(".bookmark-actions");
                 var input = panel.querySelector(".bookmark-url-input");
@@ -913,6 +945,7 @@ class FloatingBrowserService : Service() {
     }
 
     private fun loadCalculator(page: WebView) {
+        internalPage = InternalPage.CALCULATOR
         val html = """
             <!doctype html>
             <html><head>
@@ -979,17 +1012,17 @@ class FloatingBrowserService : Service() {
                 var display = document.getElementById("display");
                 var historyElement = document.getElementById("history");
                 var historyStatus = document.getElementById("history-status");
-                var history = [];
+                var calculationHistory = [];
                 try {
                   var storedHistory = JSON.parse(localStorage.getItem("calculator-lite-history") || "[]");
-                  if (Array.isArray(storedHistory)) history = storedHistory;
+                  if (Array.isArray(storedHistory)) calculationHistory = storedHistory;
                 } catch (error) {
                   historyStatus.textContent = "Could not read saved calculation history";
                 }
 
                 function renderHistory() {
                   historyElement.innerHTML = "";
-                  history.forEach(function (entry) {
+                  calculationHistory.forEach(function (entry) {
                     var row = document.createElement("div");
                     row.className = "history-entry";
                     row.textContent = entry.expression + " = " + entry.result;
@@ -1097,11 +1130,11 @@ class FloatingBrowserService : Service() {
                   try {
                     var result = evaluateExpression(expressionText);
                     document.getElementById("error").textContent = "";
-                    history.unshift({ expression: expressionText, result: result });
-                    history = history.slice(0, 10);
+                    calculationHistory.unshift({ expression: expressionText, result: result });
+                    calculationHistory = calculationHistory.slice(0, 10);
                     renderHistory();
                     try {
-                      localStorage.setItem("calculator-lite-history", JSON.stringify(history));
+                      localStorage.setItem("calculator-lite-history", JSON.stringify(calculationHistory));
                       historyStatus.textContent = "";
                     } catch (error) {
                       historyStatus.textContent = "History could not be saved";
@@ -1119,7 +1152,7 @@ class FloatingBrowserService : Service() {
     }
 
     private fun bookmarkEditor(parent: FrameLayout, page: WebView) {
-        if (isBookmarksPage(page) || isCalculatorPage(page)) return
+        if (!shouldShowAddBookmark(page)) return
         val url = page.url
         if (url == null) {
             Toast.makeText(this, "This page has no bookmarkable URL", Toast.LENGTH_SHORT).show()
