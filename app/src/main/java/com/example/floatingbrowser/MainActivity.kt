@@ -833,7 +833,8 @@ class FloatingBrowserService : Service() {
                 font-size:12px; border-radius:8px; border-left:4px solid #f59e0b;
                 box-shadow:0 1px 3px rgba(0,0,0,.12); }
               .help summary { position:relative; padding-right:20px; font-weight:600; cursor:pointer;
-                list-style:none; }
+                list-style:none; outline:none; -webkit-tap-highlight-color:transparent; }
+              .help summary:focus { outline:none; }
               .help summary::-webkit-details-marker { display:none; }
               .help summary::after { content:"⌄"; position:absolute; right:0; }
               .help[open] summary::after { content:"⌃"; }
