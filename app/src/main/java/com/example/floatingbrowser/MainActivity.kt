@@ -85,7 +85,7 @@ class FloatingBrowserService : Service() {
     private val bubbleSize get() = d(36)
     private val bubbleHalfSize get() = d(18)
     private val pageZoomLevels = intArrayOf(25, 33, 50, 67, 75, 80, 85, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500)
-    private var pageZoomPercent = 85
+    private var pageZoomPercent = 100
 
     override fun onBind(intent: Intent?) = null
     override fun onStartCommand(intent: Intent?, flags: Int, id: Int): Int = START_STICKY
@@ -158,13 +158,8 @@ class FloatingBrowserService : Service() {
             settings.userAgentString = desktopUserAgent()
             settings.builtInZoomControls = false
             settings.displayZoomControls = false
-            setInitialScale(pageZoomPercent)
             cookies.setAcceptThirdPartyCookies(this, true)
             webViewClient = object : WebViewClient() {
-                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
-                    view.setInitialScale(pageZoomPercent)
-                }
-
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     if (!request.isForMainFrame) return false
                     return handleBookmarkAction(view, request.url.toString())
@@ -176,6 +171,7 @@ class FloatingBrowserService : Service() {
                 }
 
                 override fun onPageFinished(view: WebView, url: String) {
+                    applyPageZoom(view)
                     address.text = pageTitle(view.title, url)
                     cookies.flush()
                 }
@@ -572,9 +568,12 @@ class FloatingBrowserService : Service() {
     private fun changePageZoom(page: WebView, direction: Int) {
         val currentIndex = pageZoomLevels.indexOf(pageZoomPercent)
         val nextIndex = (currentIndex + direction).coerceIn(0, pageZoomLevels.lastIndex)
-        val previousZoomPercent = pageZoomPercent
         pageZoomPercent = pageZoomLevels[nextIndex]
-        page.zoomBy(pageZoomPercent.toFloat() / previousZoomPercent)
+        applyPageZoom(page)
+    }
+
+    private fun applyPageZoom(page: WebView) {
+        page.evaluateJavascript("document.documentElement.style.zoom = '${pageZoomPercent}%';", null)
     }
 
     private fun confirmClose(parent: FrameLayout) {
@@ -827,7 +826,7 @@ class FloatingBrowserService : Service() {
               function deleteBookmark(index) {
                 window.location.href = "https://bookmarks.local/_bookmark/delete/" + index;
               }
-            </style></head><body>$help$links</body></html>
+            </script></head><body>$help$links</body></html>
         """.trimIndent()
         page.loadDataWithBaseURL(BOOKMARKS_URL, html, "text/html", "UTF-8", null)
     }
