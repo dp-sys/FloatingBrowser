@@ -37,11 +37,11 @@ Get the latest APK from the [Releases](../../releases) page.
 
 ## Images
 <p align="center">
-  <img src="screenshots/ss1.jpg" width="40%" />
-  <img src="screenshots/ss2.jpg" width="40%" />
+  <img src="screenshots/i1.jpg" width="40%" />
+  <img src="screenshots/i2.jpg" width="40%" />
 </p>
 <p align="center">
-  <img src="screenshots/ss3g.jpg" width="85%" />
+  <img src="screenshots/i3.jpg" width="85%" />
 </p>
 
 ## Requirements
