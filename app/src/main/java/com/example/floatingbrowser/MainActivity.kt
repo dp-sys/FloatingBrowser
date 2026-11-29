@@ -20,6 +20,7 @@ import android.view.inputmethod.InputMethodManager
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebChromeClient
+import android.webkit.JavascriptInterface
 import android.webkit.CookieManager
 import android.webkit.ValueCallback
 import android.webkit.WebViewClient
@@ -46,6 +47,11 @@ class MainActivity : Activity() {
 }
 
 class FloatingBrowserService : Service() {
+    private companion object {
+        const val BOOKMARKS_URL = "https://bookmarks.local/"
+        const val BOOKMARK_BRIDGE_NAME = "FloatingBrowserBookmarks"
+    }
+
     private lateinit var wm: WindowManager
     private lateinit var params: WindowManager.LayoutParams
     private var root: FrameLayout? = null
@@ -101,7 +107,9 @@ class FloatingBrowserService : Service() {
 
     private fun layoutParams(width: Int, height: Int) = WindowManager.LayoutParams(
         width, height, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL, PixelFormat.TRANSLUCENT
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+        PixelFormat.TRANSLUCENT
     ).apply { gravity = Gravity.TOP or Gravity.START; x = d(16); y = d(80) }
 
     private fun showBrowser() {
@@ -150,17 +158,26 @@ class FloatingBrowserService : Service() {
             settings.userAgentString = desktopUserAgent()
             settings.builtInZoomControls = false
             settings.displayZoomControls = false
+            setInitialScale(pageZoomPercent)
             cookies.setAcceptThirdPartyCookies(this, true)
             webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                    view.setInitialScale(pageZoomPercent)
+                    if (url.startsWith(BOOKMARKS_URL)) {
+                        view.addJavascriptInterface(BookmarkActionBridge(view), BOOKMARK_BRIDGE_NAME)
+                    } else {
+                        view.removeJavascriptInterface(BOOKMARK_BRIDGE_NAME)
+                    }
+                }
+
                 override fun onPageFinished(view: WebView, url: String) {
-                    address.text = "${view.title ?: ""}  ·  $url"
-                    applyPageZoom(view)
+                    address.text = pageTitle(view.title, url)
                     cookies.flush()
                 }
             }
             webChromeClient = object : WebChromeClient() {
                 override fun onReceivedTitle(view: WebView, title: String?) {
-                    address.text = "${title ?: ""}  ·  ${view.url ?: ""}"
+                    address.text = pageTitle(title, view.url)
                 }
 
                 override fun onShowFileChooser(
@@ -212,7 +229,9 @@ class FloatingBrowserService : Service() {
         view.addView(handle, FrameLayout.LayoutParams(d(28), d(28), Gravity.BOTTOM or Gravity.END))
         drag(handle, true)
         if (::params.isInitialized) {
-            params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+            params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         } else {
             params = layoutParams(1, 1)
             maximized = false
@@ -493,9 +512,7 @@ class FloatingBrowserService : Service() {
         item("Back") { if (!hideWebKeyboard(page) && page.canGoBack()) page.goBack() }
         item("Forward") { if (page.canGoForward()) page.goForward() }
         item("Reload") { page.reload() }
-        item("Enter URL") { urlEditor(parent, page) }
         item("Add bookmark") { bookmarkEditor(parent, page) }
-        item("Open in default browser") { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(page.url ?: "https://www.google.com")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         menu.addView(CheckBox(this).apply {
             text = "Desktop mode"; textSize = 14f; setTextColor(Color.rgb(235, 238, 242)); isChecked = desktop
             setPadding(d(4), 0, 0, 0)
@@ -514,6 +531,7 @@ class FloatingBrowserService : Service() {
                 getSharedPreferences("settings", MODE_PRIVATE).edit().putBoolean("reload_on_rotate", checked).apply()
             }
         }, LinearLayout.LayoutParams(d(180), d(34)))
+        item("Exit") { stopSelf() }
         parent.addView(dismiss, FrameLayout.LayoutParams(-1, -1))
         parent.addView(menu, FrameLayout.LayoutParams(d(180), -2, Gravity.TOP or Gravity.START).apply { leftMargin = d(5); topMargin = barHeight })
         menu.alpha = 0f
@@ -527,18 +545,15 @@ class FloatingBrowserService : Service() {
         return if (desktop) default.replace("Android", "X11; Linux x86_64") else default
     }
 
+    private fun pageTitle(title: String?, url: String?): String =
+        if (url?.startsWith(BOOKMARKS_URL) == true) "Bookmarks" else title.orEmpty()
+
     private fun changePageZoom(page: WebView, direction: Int) {
         val currentIndex = pageZoomLevels.indexOf(pageZoomPercent)
         val nextIndex = (currentIndex + direction).coerceIn(0, pageZoomLevels.lastIndex)
+        val previousZoomPercent = pageZoomPercent
         pageZoomPercent = pageZoomLevels[nextIndex]
-        applyPageZoom(page)
-    }
-
-    private fun applyPageZoom(page: WebView) {
-        page.evaluateJavascript(
-            "document.documentElement.style.zoom = '$pageZoomPercent%';",
-            null
-        )
+        page.zoomBy(pageZoomPercent.toFloat() / previousZoomPercent)
     }
 
     private fun confirmClose(parent: FrameLayout) {
@@ -611,26 +626,81 @@ class FloatingBrowserService : Service() {
         input.post { (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(input, InputMethodManager.SHOW_IMPLICIT) }
     }
 
+    private fun defaultBookmarks() = listOf(
+            "Google" to "https://www.google.com",
+            "Genshin map" to "https://act.hoyolab.com/ys/app/interactive-map/index.html?bbs_presentation_style=no_header&bbs_theme=dark&bbs_theme_device=1&lang=en-us#/map/2?shown_types=&center=81.92,49.26&zoom=-1.50"
+        )
+
     private fun bookmarks(): List<Pair<String, String>> {
-        val saved = getSharedPreferences("bookmarks", MODE_PRIVATE).getString("items", "[]") ?: "[]"
-        val custom = try {
+        val preferences = getSharedPreferences("bookmarks", MODE_PRIVATE)
+        val saved = preferences.getString("items", null) ?: return defaultBookmarks()
+        val stored = try {
             val items = JSONArray(saved)
             List(items.length()) { index ->
                 val item = items.getJSONObject(index)
                 item.getString("name") to item.getString("url")
             }
-        } catch (_: Exception) { emptyList() }
-        return listOf(
-            "Google" to "https://www.google.com",
-            "Genshin map" to "https://act.hoyolab.com/ys/app/interactive-map/index.html?bbs_presentation_style=no_header&bbs_theme=dark&bbs_theme_device=1&lang=en-us#/map/2?shown_types=&center=81.92,49.26&zoom=-1.50"
-        ) + custom
+        } catch (_: Exception) {
+            emptyList()
+        }
+        return if (preferences.getBoolean("managed_items", false)) stored else defaultBookmarks() + stored
     }
+
+    private fun saveBookmarks(items: List<Pair<String, String>>) {
+        val stored = JSONArray()
+        items.forEach { (name, url) ->
+            stored.put(JSONObject().put("name", name).put("url", url))
+        }
+        getSharedPreferences("bookmarks", MODE_PRIVATE).edit()
+            .putString("items", stored.toString())
+            .putBoolean("managed_items", true)
+            .apply()
+    }
+
+    inner class BookmarkActionBridge(private val page: WebView) {
+        @JavascriptInterface
+        fun edit(index: Int) {
+            titleHandler.post {
+                if (!isBookmarksPage(page)) return@post
+                val bookmark = bookmarks().getOrNull(index) ?: return@post
+                root?.let { parent ->
+                    showBookmarkEditor(parent, page, index, bookmark.first, bookmark.second)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun delete(index: Int) {
+            titleHandler.post {
+                if (!isBookmarksPage(page)) return@post
+                val items = bookmarks().toMutableList()
+                if (index !in items.indices) return@post
+                items.removeAt(index)
+                saveBookmarks(items)
+                loadHome(page)
+            }
+        }
+    }
+
+    private fun isBookmarksPage(page: WebView) = page.url?.startsWith(BOOKMARKS_URL) == true
 
     private fun loadHome(page: WebView) {
         fun safe(value: String) = android.text.TextUtils.htmlEncode(value)
-        val links = bookmarks().joinToString("") { (name, url) ->
-            "<a class=\"bookmark\" href=\"${safe(url)}\">${safe(name)}</a>"
-        }.ifEmpty { "<div class=\"empty\">No bookmarks yet.</div>" }
+        page.addJavascriptInterface(BookmarkActionBridge(page), BOOKMARK_BRIDGE_NAME)
+        val links = bookmarks().mapIndexed { index, (name, url) ->
+            """
+            <div class="bookmark-row">
+              <a class="bookmark" href="${safe(url)}">${safe(name)}</a>
+              <details class="bookmark-options">
+                <summary aria-label="Bookmark options"></summary>
+                <div class="bookmark-actions">
+                  <button type="button" onclick="this.closest('details').open=false;FloatingBrowserBookmarks.edit($index)">Edit</button>
+                  <button type="button" onclick="this.closest('details').open=false;FloatingBrowserBookmarks.delete($index)">Delete</button>
+                </div>
+              </details>
+            </div>
+            """.trimIndent()
+        }.joinToString("").ifEmpty { "<div class=\"empty\">No bookmarks saved.</div>" }
         val help = """
             <details class="help">
               <summary>How to use this app?</summary>
@@ -661,49 +731,135 @@ class FloatingBrowserService : Service() {
               .help table { width:100%; margin-top:8px; border-collapse:collapse; text-align:left; font-size:12px; }
               .help th, .help td { padding:4px 3px; vertical-align:top; border-top:1px solid #eeeeee; }
               .help th:first-child, .help td:first-child { width:34%; }
-              .bookmark { display:block; margin:0 0 6px; padding:10px 12px; background:#ffffff; color:#303030;
-                text-decoration:none; font-size:14px; border-radius:8px; border-left:4px solid #f59e0b;
+              .bookmark-row { position:relative; display:flex; align-items:stretch; margin:0 0 6px; }
+              .bookmark-row:focus-within { z-index:5; }
+              .bookmark { display:block; flex:1; min-width:0; margin:0; padding:10px 12px; background:#ffffff; color:#303030;
+                text-decoration:none; font-size:14px; border-radius:8px 0 0 8px; border-left:4px solid #f59e0b;
                 box-shadow:0 1px 3px rgba(0,0,0,.12); }
+              .bookmark-options { position:relative; width:38px; flex:none; margin:0; background:#ffffff;
+                border-radius:0 8px 8px 0; box-shadow:0 1px 3px rgba(0,0,0,.12); }
+              .bookmark-options summary { display:flex; min-height:38px; align-items:center; justify-content:center;
+                cursor:pointer; list-style:none; color:#303030; }
+              .bookmark-options summary::-webkit-details-marker { display:none; }
+              .bookmark-options summary::after { content:"⌄"; }
+              .bookmark-options[open] summary::after { content:"⌃"; }
+              .bookmark-actions { position:absolute; top:calc(100% - 2px); right:0; z-index:5; display:flex; gap:4px;
+                padding:5px; background:#ffffff; border-radius:6px; box-shadow:0 2px 8px rgba(0,0,0,.22); }
+              .bookmark-actions button { padding:6px 9px; color:#303030; background:#f4f4f4;
+                border:1px solid #dddddd; border-radius:4px; }
               .empty { color:#777777; text-align:center; padding:24px; }
             </style></head><body>$help$links</body></html>
         """.trimIndent()
-        page.loadDataWithBaseURL("https://bookmarks.local/", html, "text/html", "UTF-8", null)
+        page.loadDataWithBaseURL(BOOKMARKS_URL, html, "text/html", "UTF-8", null)
     }
 
     private fun bookmarkEditor(parent: FrameLayout, page: WebView) {
-        val old = parent.findViewWithTag<View>("bookmark_editor")
-        if (old != null) parent.removeView(old)
+        val url = page.url
+        if (url == null) {
+            Toast.makeText(this, "This page has no bookmarkable URL", Toast.LENGTH_SHORT).show()
+            return
+        }
+        showBookmarkEditor(parent, page, null, page.title?.takeIf { it.isNotBlank() } ?: "Bookmark", url)
+    }
+
+    private fun showBookmarkEditor(
+        parent: FrameLayout,
+        page: WebView,
+        index: Int?,
+        initialName: String,
+        initialUrl: String
+    ) {
+        if (parent.findViewWithTag<View>("bookmark_editor") != null) return
         val priorFlags = params.flags
         val editor = LinearLayout(this).apply {
-            tag = "bookmark_editor"; orientation = LinearLayout.HORIZONTAL; setBackgroundColor(Color.WHITE)
+            tag = "bookmark_editor"
+            orientation = LinearLayout.VERTICAL
+            setPadding(d(8), d(6), d(8), d(8))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.WHITE)
+                cornerRadius = d(6).toFloat()
+            }
+            elevation = d(8).toFloat()
         }
         val name = EditText(this).apply {
-            setSingleLine(true); hint = "Bookmark name"; setText(page.title?.takeIf { it.isNotBlank() } ?: "Bookmark")
+            setSingleLine(true)
+            hint = "Bookmark name"
+            setText(initialName)
             selectAll()
         }
+        val url = EditText(this).apply {
+            setSingleLine(true)
+            hint = "https://example.com"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            setText(initialUrl)
+            selectAll()
+        }
+        var editorOpen = true
         fun close() {
+            if (!editorOpen) return
+            editorOpen = false
+            (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
+                .hideSoftInputFromWindow(editor.windowToken, 0)
             parent.removeView(editor)
             params.flags = priorFlags
             wm.updateViewLayout(parent, params)
         }
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
         val save = button("Save", Color.DKGRAY) {
             val label = name.text.toString().trim().ifEmpty { "Bookmark" }
-            val url = page.url ?: return@button
-            val items = JSONArray(getSharedPreferences("bookmarks", MODE_PRIVATE).getString("items", "[]") ?: "[]")
-            items.put(JSONObject().put("name", label).put("url", url))
-            getSharedPreferences("bookmarks", MODE_PRIVATE).edit().putString("items", items.toString()).apply()
+            val normalizedUrl = normalizeBookmarkUrl(url.text.toString())
+            if (normalizedUrl == null) {
+                Toast.makeText(this, "Enter a valid website URL", Toast.LENGTH_SHORT).show()
+                return@button
+            }
+            val items = bookmarks().toMutableList()
+            if (index == null) {
+                items.add(label to normalizedUrl)
+            } else {
+                if (index !in items.indices) {
+                    Toast.makeText(this, "Bookmark no longer exists", Toast.LENGTH_SHORT).show()
+                    close()
+                    return@button
+                }
+                items[index] = label to normalizedUrl
+            }
+            val returnToHome = isBookmarksPage(page)
+            saveBookmarks(items)
             close()
-            loadHome(page)
+            if (returnToHome) loadHome(page)
         }
-        val cancel = button("×", Color.DKGRAY) { close() }
-        editor.addView(name, LinearLayout.LayoutParams(0, d(48), 1f))
-        editor.addView(save, LinearLayout.LayoutParams(d(52), d(48)))
-        editor.addView(cancel, LinearLayout.LayoutParams(d(32), d(48)))
-        parent.addView(editor, FrameLayout.LayoutParams(-1, d(48), Gravity.TOP).apply { topMargin = barHeight })
+        val cancel = button("Cancel", Color.DKGRAY) { close() }
+        actions.addView(save, LinearLayout.LayoutParams(d(72), d(36)))
+        actions.addView(cancel, LinearLayout.LayoutParams(d(80), d(36)).apply { leftMargin = d(6) })
+        editor.addView(name, LinearLayout.LayoutParams(-1, d(44)))
+        editor.addView(url, LinearLayout.LayoutParams(-1, d(44)))
+        editor.addView(actions, LinearLayout.LayoutParams(-1, d(40)))
+        parent.addView(editor, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply {
+            topMargin = barHeight + d(4)
+            leftMargin = d(8)
+            rightMargin = d(8)
+        })
         params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
         wm.updateViewLayout(parent, params)
         name.requestFocus()
         name.post { (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(name, InputMethodManager.SHOW_IMPLICIT) }
+    }
+
+    private fun normalizeBookmarkUrl(value: String): String? {
+        val text = value.trim()
+        if (text.isEmpty() || text.any { it.isWhitespace() }) return null
+        val url = when {
+            text.startsWith("http://", ignoreCase = true) || text.startsWith("https://", ignoreCase = true) -> text
+            else -> "https://$text"
+        }
+        val parsed = Uri.parse(url)
+        return url.takeIf {
+            (parsed.scheme.equals("http", ignoreCase = true) ||
+                parsed.scheme.equals("https", ignoreCase = true)) && !parsed.host.isNullOrBlank()
+        }
     }
 
     private fun drag(v: View, resize: Boolean) = v.setOnTouchListener(object : View.OnTouchListener {
@@ -875,8 +1031,8 @@ class FloatingBrowserService : Service() {
 class FileChooserActivity : Activity() {
     companion object {
         private const val REQUEST_FILE = 1
+        private const val EXTRA_CHOOSER_INTENT = "chooser_intent"
         private var pendingCallback: ValueCallback<Array<Uri>>? = null
-        private var pendingIntent: Intent? = null
 
         fun launch(
             context: Context,
@@ -885,11 +1041,11 @@ class FileChooserActivity : Activity() {
         ): Boolean {
             cancelPending()
             pendingCallback = callback
-            pendingIntent = chooserIntent
             return try {
                 context.startActivity(
                     Intent(context, FileChooserActivity::class.java)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        .putExtra(EXTRA_CHOOSER_INTENT, chooserIntent)
                 )
                 true
             } catch (_: ActivityNotFoundException) {
@@ -902,14 +1058,16 @@ class FileChooserActivity : Activity() {
         fun cancelPending() {
             pendingCallback?.onReceiveValue(null)
             pendingCallback = null
-            pendingIntent = null
         }
     }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        val chooserIntent = pendingIntent
+        @Suppress("DEPRECATION")
+        val chooserIntent = intent.getParcelableExtra<Intent>(EXTRA_CHOOSER_INTENT)
         if (chooserIntent == null) {
+            cancelPending()
+            Toast.makeText(this, "Unable to open file picker", Toast.LENGTH_SHORT).show()
             finish()
             return
         }
@@ -926,10 +1084,22 @@ class FileChooserActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != REQUEST_FILE) return
-        val result = WebChromeClient.FileChooserParams.parseResult(resultCode, data)
+        val result = if (resultCode == RESULT_OK && data != null) {
+            val selectedUris = ArrayList<Uri>()
+            val selectedItems = data.clipData
+            if (selectedItems != null) {
+                for (index in 0 until selectedItems.itemCount) {
+                    selectedItems.getItemAt(index).uri?.let(selectedUris::add)
+                }
+            } else {
+                data.data?.let(selectedUris::add)
+            }
+            selectedUris.takeIf { it.isNotEmpty() }?.toTypedArray()
+        } else {
+            null
+        }
         val callback = pendingCallback
         pendingCallback = null
-        pendingIntent = null
         callback?.onReceiveValue(result)
         finish()
     }
