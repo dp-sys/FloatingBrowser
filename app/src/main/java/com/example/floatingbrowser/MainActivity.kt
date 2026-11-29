@@ -49,6 +49,8 @@ class MainActivity : Activity() {
 class FloatingBrowserService : Service() {
     private companion object {
         const val BOOKMARKS_URL = "https://bookmarks.local/"
+        const val CALCULATOR_NAME = "calculator-lite (Offline)"
+        const val CALCULATOR_URL = "https://calculator-lite.local/"
     }
 
     private lateinit var wm: WindowManager
@@ -115,11 +117,16 @@ class FloatingBrowserService : Service() {
     private fun showBrowser() {
         minimized = false
         val view = FrameLayout(this).apply {
-            setBackgroundColor(Color.WHITE)
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.WHITE)
+                cornerRadius = d(4).toFloat()
+            }
             foreground = android.graphics.drawable.GradientDrawable().apply {
                 setColor(Color.TRANSPARENT)
-                setStroke(1, Color.BLACK)
+                cornerRadius = d(4).toFloat()
+                setStroke(d(1), Color.BLACK)
             }
+            clipToOutline = true
         }
         view.setOnApplyWindowInsetsListener { _, insets ->
             if (!minimized) view.post { fitToDisplay() }
@@ -162,12 +169,12 @@ class FloatingBrowserService : Service() {
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     if (!request.isForMainFrame) return false
-                    return handleBookmarkAction(view, request.url.toString())
+                    return handleInternalNavigation(view, request.url.toString())
                 }
 
                 @Suppress("DEPRECATION")
                 override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
-                    return handleBookmarkAction(view, url)
+                    return handleInternalNavigation(view, url)
                 }
 
                 override fun onPageFinished(view: WebView, url: String) {
@@ -206,24 +213,22 @@ class FloatingBrowserService : Service() {
 
         val bar = FrameLayout(this).apply { setBackgroundColor(Color.rgb(82, 82, 82)) }
         address.setOnTouchListener(titleBarTouch(address, bar, view, page))
-        bar.addView(address, FrameLayout.LayoutParams(-1, barHeight).apply { leftMargin = d(108); rightMargin = d(83) })
+        bar.addView(address, FrameLayout.LayoutParams(-1, barHeight).apply { leftMargin = d(112); rightMargin = d(83) })
         val left = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        left.addView(topButton("☰", Color.rgb(255, 152, 0), 22) { toggleMenu(view, page) })
-        left.addView(topButton("‹") {
-            if (!hideWebKeyboard(page) && page.canGoBack()) page.goBack()
-        })
-        left.addView(topButton("›") { if (page.canGoForward()) page.goForward() })
-        left.addView(topButton("−", width = 22) { changePageZoom(page, -1) })
-        left.addView(topButton("+", width = 22) { changePageZoom(page, 1) })
-        bar.addView(left, FrameLayout.LayoutParams(d(102), barHeight, Gravity.START))
+        left.addView(topButton("☰", Color.rgb(255, 152, 0), 24) { toggleMenu(view, page) })
+        left.addView(topButton("‹", width = 20) { goBack(page) })
+        left.addView(topButton("›", width = 20) { if (page.canGoForward()) page.goForward() })
+        left.addView(topButton("−", width = 24) { changePageZoom(page, -1) })
+        left.addView(topButton("+", width = 24) { changePageZoom(page, 1) })
+        bar.addView(left, FrameLayout.LayoutParams(d(112), barHeight, Gravity.START))
 
         val right = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        right.addView(topButton("□", Color.rgb(255, 193, 7)) { toggleMaximize() })
+        right.addView(topButton("□", Color.rgb(255, 193, 7), 20) { toggleMaximize() })
         right.addView(View(this), LinearLayout.LayoutParams(d(4), barHeight))
-        right.addView(topButton("—", Color.rgb(76, 175, 80), 32) { minimize() })
-        right.addView(View(this), LinearLayout.LayoutParams(d(5), barHeight))
-        right.addView(topButton("×", Color.rgb(244, 67, 54)) { confirmClose(view) })
-        bar.addView(right, FrameLayout.LayoutParams(d(77), barHeight, Gravity.END))
+        right.addView(topButton("—", Color.rgb(76, 175, 80), 35) { minimize() })
+        right.addView(View(this), LinearLayout.LayoutParams(d(4), barHeight))
+        right.addView(topButton("×", Color.rgb(244, 67, 54), 20) { confirmClose(view) })
+        bar.addView(right, FrameLayout.LayoutParams(d(83), barHeight, Gravity.END))
         view.addView(bar, FrameLayout.LayoutParams(-1, barHeight, Gravity.TOP))
 
         val handle = TextView(this).apply { text = "◢"; textSize = 18f; setTextColor(Color.DKGRAY); gravity = Gravity.CENTER }
@@ -338,6 +343,7 @@ class FloatingBrowserService : Service() {
         val defaultWidth = (safe.width() * if (landscape) 0.45f else 0.80f).toInt()
         val defaultHeight = (safe.height() * if (landscape) 0.80f else 0.60f).toInt()
         params.width = prefs.getInt("${key}_width", defaultWidth)
+            .coerceIn(minOf(d(200), safe.width()), safe.width())
         params.height = prefs.getInt("${key}_height", defaultHeight)
         params.x = prefs.getInt("${key}_x", safe.left)
         params.y = prefs.getInt("${key}_y", safe.top)
@@ -457,7 +463,7 @@ class FloatingBrowserService : Service() {
     }
 
     private fun topButton(label: String, color: Int = Color.WHITE, width: Int = 18, action: () -> Unit) =
-        button(label, color, action).apply { textSize = 12f; layoutParams = LinearLayout.LayoutParams(d(width), barHeight) }
+        button(label, color, action).apply { textSize = 14f; layoutParams = LinearLayout.LayoutParams(d(width), barHeight) }
 
     private fun titleBarTouch(title: View, bar: FrameLayout, parent: FrameLayout, page: WebView) = object : View.OnTouchListener {
         var startX = 0; var startY = 0; var downX = 0f; var downY = 0f; var armed = false
@@ -519,17 +525,21 @@ class FloatingBrowserService : Service() {
             parent.findViewWithTag<View>("menu_dismiss")?.let { parent.removeView(it) }
         }
         dismiss.setOnClickListener { closeMenu() }
-        fun item(name: String, f: () -> Unit) = TextView(this).apply {
+        fun item(name: String, enabled: Boolean = true, f: () -> Unit) = TextView(this).apply {
             text = name; textSize = 14f; setTextColor(Color.rgb(235, 238, 242)); gravity = Gravity.CENTER_VERTICAL
             setPadding(d(8), 0, d(8), 0)
-            setOnClickListener { f(); closeMenu() }
+            isEnabled = enabled
+            alpha = if (enabled) 1f else 0.45f
+            setOnClickListener { if (enabled) { f(); closeMenu() } }
             menu.addView(this, LinearLayout.LayoutParams(d(180), d(34)))
         }
         item("Home") { loadHome(page) }
-        item("Back") { if (!hideWebKeyboard(page) && page.canGoBack()) page.goBack() }
+        item("Back") { goBack(page) }
         item("Forward") { if (page.canGoForward()) page.goForward() }
         item("Reload") { page.reload() }
-        item("Add bookmark") { bookmarkEditor(parent, page) }
+        item("Add bookmark", enabled = !isBookmarksPage(page) && !isCalculatorPage(page)) {
+            bookmarkEditor(parent, page)
+        }
         menu.addView(CheckBox(this).apply {
             text = "Desktop mode"; textSize = 14f; setTextColor(Color.rgb(235, 238, 242)); isChecked = desktop
             setPadding(d(4), 0, 0, 0)
@@ -562,8 +572,19 @@ class FloatingBrowserService : Service() {
         return if (desktop) default.replace("Android", "X11; Linux x86_64") else default
     }
 
-    private fun pageTitle(title: String?, url: String?): String =
-        if (url?.startsWith(BOOKMARKS_URL) == true) "Bookmarks" else title.orEmpty()
+    private fun pageTitle(title: String?, url: String?): String = when {
+        url?.startsWith(BOOKMARKS_URL) == true -> "Bookmarks"
+        url?.startsWith(CALCULATOR_URL) == true -> CALCULATOR_NAME
+        else -> title.orEmpty()
+    }
+
+    private fun isCalculatorPage(page: WebView) = page.url?.startsWith(CALCULATOR_URL) == true
+
+    private fun goBack(page: WebView) {
+        if (hideWebKeyboard(page)) return
+        if (isCalculatorPage(page)) loadHome(page)
+        else if (page.canGoBack()) page.goBack()
+    }
 
     private fun changePageZoom(page: WebView, direction: Int) {
         val currentIndex = pageZoomLevels.indexOf(pageZoomPercent)
@@ -578,9 +599,23 @@ class FloatingBrowserService : Service() {
 
     private fun confirmClose(parent: FrameLayout) {
         if (parent.findViewWithTag<View>("close_confirm") != null) return
-        val dim = View(this).apply { tag = "close_dismiss"; setBackgroundColor(Color.argb(80, 0, 0, 0)) }
+        val dim = View(this).apply {
+            tag = "close_dismiss"
+            alpha = 0f
+            setBackgroundColor(Color.argb(80, 0, 0, 0))
+        }
         val panel = LinearLayout(this).apply {
-            tag = "close_confirm"; orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.WHITE)
+            tag = "close_confirm"
+            orientation = LinearLayout.VERTICAL
+            alpha = 0f
+            scaleX = 0.9f
+            scaleY = 0.9f
+            translationY = d(8).toFloat()
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.WHITE)
+                cornerRadius = d(8).toFloat()
+            }
+            clipToOutline = true
             elevation = d(8).toFloat()
         }
         fun dismiss() {
@@ -589,14 +624,35 @@ class FloatingBrowserService : Service() {
         }
         dim.setOnClickListener { dismiss() }
         panel.addView(TextView(this).apply {
-            text = "Close browser?"; textSize = 14f; setTextColor(Color.DKGRAY); gravity = Gravity.CENTER
-        }, LinearLayout.LayoutParams(-1, d(34)))
-        val actions = LinearLayout(this).apply { gravity = Gravity.CENTER }
-        actions.addView(button("No", Color.DKGRAY) { dismiss() }, LinearLayout.LayoutParams(d(48), d(30)))
-        actions.addView(button("Close", Color.rgb(220, 50, 47)) { stopSelf() }, LinearLayout.LayoutParams(d(58), d(30)))
-        panel.addView(actions, LinearLayout.LayoutParams(-1, d(30)))
+            text = "Close browser?"
+            textSize = 18f
+            setTextColor(Color.DKGRAY)
+            gravity = Gravity.CENTER
+            setTypeface(android.graphics.Typeface.DEFAULT_BOLD)
+        }, LinearLayout.LayoutParams(-1, d(50)))
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        fun actionBackground(fill: Int, border: Int) =
+            android.graphics.drawable.GradientDrawable().apply {
+                setColor(fill)
+                setStroke(d(1), border)
+            }
+        actions.addView(button("No", Color.WHITE) { dismiss() }.apply {
+            textSize = 15f
+            background = actionBackground(Color.rgb(76, 175, 80), Color.rgb(46, 125, 50))
+        }, LinearLayout.LayoutParams(0, d(42), 1f))
+        actions.addView(button("Close", Color.WHITE) { stopSelf() }.apply {
+            textSize = 15f
+            background = actionBackground(Color.rgb(220, 50, 47), Color.rgb(183, 28, 28))
+        }, LinearLayout.LayoutParams(0, d(42), 1f))
+        panel.addView(actions, LinearLayout.LayoutParams(-1, d(42)))
         parent.addView(dim, FrameLayout.LayoutParams(-1, -1))
-        parent.addView(panel, FrameLayout.LayoutParams(d(170), d(64), Gravity.CENTER))
+        parent.addView(panel, FrameLayout.LayoutParams(d(210), -2, Gravity.CENTER))
+        dim.animate().alpha(1f).setDuration(150).start()
+        panel.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f).setDuration(180)
+            .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
     }
 
     private fun urlEditor(parent: FrameLayout, page: WebView) {
@@ -639,7 +695,7 @@ class FloatingBrowserService : Service() {
         input.setOnEditorActionListener { _, _, _ -> submit(); true }
         input.setOnFocusChangeListener { _, focused -> if (!focused) close() }
         address.visibility = View.GONE
-        bar.addView(input, FrameLayout.LayoutParams(-1, barHeight).apply { leftMargin = d(108); rightMargin = d(83) })
+        bar.addView(input, FrameLayout.LayoutParams(-1, barHeight).apply { leftMargin = d(112); rightMargin = d(83) })
         params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
         wm.updateViewLayout(parent, params)
         input.requestFocus()
@@ -679,12 +735,20 @@ class FloatingBrowserService : Service() {
 
     private fun isBookmarksPage(page: WebView) = page.url?.startsWith(BOOKMARKS_URL) == true
 
-    private fun handleBookmarkAction(page: WebView, url: String): Boolean {
+    private fun handleInternalNavigation(page: WebView, url: String): Boolean {
         val uri = Uri.parse(url)
+        val host = uri.host ?: return false
+        if (host.equals("calculator-lite.local", ignoreCase = true)) {
+            if (uri.path.isNullOrEmpty() || uri.path == "/") loadCalculator(page)
+            return true
+        }
+        if (!host.equals("bookmarks.local", ignoreCase = true)) return false
+
         val segments = uri.pathSegments
-        if (uri.host?.equals("bookmarks.local", ignoreCase = true) != true ||
-            segments.getOrNull(0) != "_bookmark"
-        ) return false
+        if (segments.getOrNull(0) != "_bookmark") {
+            if (uri.path.isNullOrEmpty() || uri.path == "/") loadHome(page)
+            return true
+        }
         if (!isBookmarksPage(page)) return true
 
         val index = segments.getOrNull(2)?.toIntOrNull()
@@ -712,8 +776,21 @@ class FloatingBrowserService : Service() {
 
     private fun loadHome(page: WebView) {
         fun safe(value: String) = android.text.TextUtils.htmlEncode(value)
-        val links = bookmarks().mapIndexed { index, (name, url) ->
-            """
+        val rows = mutableListOf<Pair<Int?, Pair<String, String>>>()
+        bookmarks().forEachIndexed { index, bookmark -> rows.add(index to bookmark) }
+        val genshinIndex = rows.indexOfFirst { it.second.first == "Genshin map" }
+        val calculatorIndex = if (genshinIndex >= 0) genshinIndex + 1 else rows.size
+        rows.add(calculatorIndex, null to (CALCULATOR_NAME to CALCULATOR_URL))
+        val links = rows.joinToString("") { (index, bookmark) ->
+            val (name, url) = bookmark
+            if (index == null) {
+                """
+                <div class="bookmark-row">
+                  <a class="bookmark" href="${safe(url)}">${safe(name)}</a>
+                </div>
+                """.trimIndent()
+            } else {
+                """
             <div class="bookmark-row">
               <a class="bookmark" href="${safe(url)}">${safe(name)}</a>
               <details class="bookmark-options">
@@ -731,7 +808,8 @@ class FloatingBrowserService : Service() {
               </details>
             </div>
             """.trimIndent()
-        }.joinToString("").ifEmpty { "<div class=\"empty\">No bookmarks saved.</div>" }
+            }
+        }.ifEmpty { "<div class=\"empty\">No bookmarks saved.</div>" }
         val help = """
             <details class="help">
               <summary>How to use this app?</summary>
@@ -831,7 +909,214 @@ class FloatingBrowserService : Service() {
         page.loadDataWithBaseURL(BOOKMARKS_URL, html, "text/html", "UTF-8", null)
     }
 
+    private fun loadCalculator(page: WebView) {
+        val html = """
+            <!doctype html>
+            <html><head>
+              <meta name="viewport" content="width=device-width, initial-scale=1">
+              <title>$CALCULATOR_NAME</title>
+              <style>
+                * { box-sizing:border-box; }
+                body { margin:0; padding:14px; background:#f4f4f4; color:#303030; font-family:sans-serif; }
+                .calculator { max-width:420px; margin:0 auto; padding:12px; background:#ffffff; border-radius:8px;
+                  box-shadow:0 1px 4px rgba(0,0,0,.12); }
+                header { display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; }
+                header a { color:#1976d2; font-size:12px; text-decoration:none; }
+                header strong { font-size:14px; }
+                .history { min-height:20px; max-height:112px; overflow:auto; margin:0 0 8px; }
+                .history-entry { padding:2px 0; color:#a0a0a0; font-size:11px; text-align:right;
+                  overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+                .history-status { color:#b36b00; font-size:10px; text-align:right; }
+                #display { width:100%; height:42px; margin-bottom:8px; padding:6px 9px; border:1px solid #dddddd;
+                  border-radius:5px; background:#fafafa; color:#222222; font-size:20px; text-align:right; }
+                .keys { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
+                .keys button { min-height:40px; border:0; border-radius:5px; background:#eeeeee; color:#303030;
+                  font-size:16px; }
+                .keys .operator { background:#e8eef5; color:#2465a8; }
+                .keys .clear { background:#fce8e6; color:#b3261e; }
+                .keys .equals { background:#1976d2; color:#ffffff; }
+                .error { min-height:16px; padding-top:4px; color:#b3261e; font-size:11px; text-align:right; }
+              </style>
+            </head><body>
+              <main class="calculator">
+                <header>
+                  <a href="https://bookmarks.local/">← Bookmarks</a>
+                  <strong>$CALCULATOR_NAME</strong>
+                </header>
+                <div id="history" class="history"></div>
+                <div id="history-status" class="history-status"></div>
+                <form onsubmit="calculate(); return false;">
+                  <input id="display" type="text" inputmode="decimal" autocomplete="off" aria-label="Calculation">
+                  <div class="keys">
+                    <button class="clear" type="button" onclick="clearDisplay()">C</button>
+                    <button class="operator" type="button" onclick="insertPair()">()</button>
+                    <button class="operator" type="button" onclick="insertValue('%')">%</button>
+                    <button class="operator" type="button" onclick="deleteLast()">⌫</button>
+                    <button type="button" onclick="insertValue('7')">7</button>
+                    <button type="button" onclick="insertValue('8')">8</button>
+                    <button type="button" onclick="insertValue('9')">9</button>
+                    <button class="operator" type="button" onclick="insertValue('/')">÷</button>
+                    <button type="button" onclick="insertValue('4')">4</button>
+                    <button type="button" onclick="insertValue('5')">5</button>
+                    <button type="button" onclick="insertValue('6')">6</button>
+                    <button class="operator" type="button" onclick="insertValue('*')">×</button>
+                    <button type="button" onclick="insertValue('1')">1</button>
+                    <button type="button" onclick="insertValue('2')">2</button>
+                    <button type="button" onclick="insertValue('3')">3</button>
+                    <button class="operator" type="button" onclick="insertValue('-')">−</button>
+                    <button type="button" onclick="insertValue('0')">0</button>
+                    <button type="button" onclick="insertValue('.')">.</button>
+                    <button class="operator" type="button" onclick="insertValue('+')">+</button>
+                    <button class="equals" type="submit">=</button>
+                  </div>
+                  <div id="error" class="error"></div>
+                </form>
+              </main>
+              <script>
+                var display = document.getElementById("display");
+                var historyElement = document.getElementById("history");
+                var historyStatus = document.getElementById("history-status");
+                var history = [];
+                try {
+                  var storedHistory = JSON.parse(localStorage.getItem("calculator-lite-history") || "[]");
+                  if (Array.isArray(storedHistory)) history = storedHistory;
+                } catch (error) {
+                  historyStatus.textContent = "Could not read saved calculation history";
+                }
+
+                function renderHistory() {
+                  historyElement.innerHTML = "";
+                  history.forEach(function (entry) {
+                    var row = document.createElement("div");
+                    row.className = "history-entry";
+                    row.textContent = entry.expression + " = " + entry.result;
+                    historyElement.appendChild(row);
+                  });
+                }
+
+                function insertValue(value) {
+                  var start = display.selectionStart || 0;
+                  var end = display.selectionEnd || 0;
+                  display.value = display.value.slice(0, start) + value + display.value.slice(end);
+                  display.setSelectionRange(start + value.length, start + value.length);
+                  display.focus();
+                  document.getElementById("error").textContent = "";
+                }
+
+                function insertPair() {
+                  var start = display.selectionStart || 0;
+                  var end = display.selectionEnd || 0;
+                  display.value = display.value.slice(0, start) + "()" + display.value.slice(end);
+                  display.setSelectionRange(start + 1, start + 1);
+                  display.focus();
+                }
+
+                function clearDisplay() {
+                  display.value = "";
+                  document.getElementById("error").textContent = "";
+                  display.focus();
+                }
+
+                function deleteLast() {
+                  var start = display.selectionStart || 0;
+                  var end = display.selectionEnd || 0;
+                  if (start === end && start > 0) start--;
+                  display.value = display.value.slice(0, start) + display.value.slice(end);
+                  display.setSelectionRange(start, start);
+                  display.focus();
+                }
+
+                function evaluateExpression(source) {
+                  var text = source.replace(/×/g, "*").replace(/÷/g, "/");
+                  var position = 0;
+                  function skipSpaces() {
+                    while (/\s/.test(text.charAt(position))) position++;
+                  }
+                  function expression() {
+                    var value = term();
+                    while (true) {
+                      skipSpaces();
+                      var operator = text.charAt(position);
+                      if (operator !== "+" && operator !== "-") return value;
+                      position++;
+                      var right = term();
+                      value = operator === "+" ? value + right : value - right;
+                    }
+                  }
+                  function term() {
+                    var value = factor();
+                    while (true) {
+                      skipSpaces();
+                      var operator = text.charAt(position);
+                      if (operator !== "*" && operator !== "/" && operator !== "%") return value;
+                      position++;
+                      var right = factor();
+                      if ((operator === "/" || operator === "%") && right === 0) {
+                        throw new Error("Cannot divide by zero");
+                      }
+                      if (operator === "*") value *= right;
+                      else if (operator === "/") value /= right;
+                      else value %= right;
+                    }
+                  }
+                  function factor() {
+                    skipSpaces();
+                    var character = text.charAt(position);
+                    if (character === "+" || character === "-") {
+                      position++;
+                      var value = factor();
+                      return character === "-" ? -value : value;
+                    }
+                    if (character === "(") {
+                      position++;
+                      var nested = expression();
+                      skipSpaces();
+                      if (text.charAt(position) !== ")") throw new Error("Missing closing parenthesis");
+                      position++;
+                      return nested;
+                    }
+                    var number = text.slice(position).match(/^(?:\d+(?:\.\d*)?|\.\d+)/);
+                    if (!number) throw new Error("Check the calculation");
+                    position += number[0].length;
+                    return Number(number[0]);
+                  }
+                  var result = expression();
+                  skipSpaces();
+                  if (position !== text.length || !Number.isFinite(result)) {
+                    throw new Error("Check the calculation");
+                  }
+                  return Number(result.toPrecision(12)).toString();
+                }
+
+                function calculate() {
+                  var expressionText = display.value.trim();
+                  if (!expressionText) return;
+                  try {
+                    var result = evaluateExpression(expressionText);
+                    document.getElementById("error").textContent = "";
+                    history.unshift({ expression: expressionText, result: result });
+                    history = history.slice(0, 10);
+                    renderHistory();
+                    try {
+                      localStorage.setItem("calculator-lite-history", JSON.stringify(history));
+                      historyStatus.textContent = "";
+                    } catch (error) {
+                      historyStatus.textContent = "History could not be saved";
+                    }
+                    display.value = result;
+                  } catch (error) {
+                    document.getElementById("error").textContent = error.message || "Check the calculation";
+                  }
+                }
+                renderHistory();
+              </script>
+            </body></html>
+        """.trimIndent()
+        page.loadDataWithBaseURL(CALCULATOR_URL, html, "text/html", "UTF-8", null)
+    }
+
     private fun bookmarkEditor(parent: FrameLayout, page: WebView) {
+        if (isBookmarksPage(page) || isCalculatorPage(page)) return
         val url = page.url
         if (url == null) {
             Toast.makeText(this, "This page has no bookmarkable URL", Toast.LENGTH_SHORT).show()
@@ -952,7 +1237,8 @@ class FloatingBrowserService : Service() {
             }
             MotionEvent.ACTION_MOVE -> {
                 if (resize) {
-                    params.width = maxOf(d(180), w + (e.rawX - downX).toInt())
+                    val minWidth = minOf(d(200), safeDisplayBounds().width())
+                    params.width = maxOf(minWidth, w + (e.rawX - downX).toInt())
                     params.height = maxOf(d(180), h + (e.rawY - downY).toInt())
                 } else {
                     params.x = x + (e.rawX - downX).toInt()
