@@ -4,4 +4,7 @@
         <item name="android:fontFamily">sans</item>
         <item name="android:colorAccent">#666666</item>
     </style>
+    <style name="LaunchTheme" parent="android:style/Theme.Translucent.NoTitleBar">
+        <item name="android:windowBackground">@android:color/transparent</item>
+    </style>
 </resources>

@@ -15,11 +15,13 @@ import android.provider.Settings
 import android.service.quicksettings.TileService
 import android.service.quicksettings.Tile
 import android.view.*
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebChromeClient
 import android.webkit.CookieManager
+import android.webkit.ValueCallback
 import android.webkit.WebViewClient
 import android.widget.*
 import org.json.JSONArray
@@ -76,6 +78,8 @@ class FloatingBrowserService : Service() {
     private val barHeight get() = d(24)
     private val bubbleSize get() = d(36)
     private val bubbleHalfSize get() = d(18)
+    private val pageZoomLevels = intArrayOf(25, 33, 50, 67, 75, 80, 85, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500)
+    private var pageZoomPercent = 85
 
     override fun onBind(intent: Intent?) = null
     override fun onStartCommand(intent: Intent?, flags: Int, id: Int): Int = START_STICKY
@@ -119,7 +123,24 @@ class FloatingBrowserService : Service() {
             tag = "address"
         }
         val cookies = CookieManager.getInstance().apply { setAcceptCookie(true) }
-        val page = WebView(this).apply {
+        val page = object : WebView(this) {
+            private var backDismissedKeyboard = false
+
+            override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
+                if (keyCode == KeyEvent.KEYCODE_BACK) {
+                    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && isKeyboardVisible(this)) {
+                        backDismissedKeyboard = true
+                        hideWebKeyboard(this)
+                        return true
+                    }
+                    if (event.action == KeyEvent.ACTION_UP && backDismissedKeyboard) {
+                        backDismissedKeyboard = false
+                        return true
+                    }
+                }
+                return super.onKeyPreIme(keyCode, event)
+            }
+        }.apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
@@ -133,6 +154,7 @@ class FloatingBrowserService : Service() {
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView, url: String) {
                     address.text = "${view.title ?: ""}  ·  $url"
+                    applyPageZoom(view)
                     cookies.flush()
                 }
             }
@@ -140,6 +162,16 @@ class FloatingBrowserService : Service() {
                 override fun onReceivedTitle(view: WebView, title: String?) {
                     address.text = "${title ?: ""}  ·  ${view.url ?: ""}"
                 }
+
+                override fun onShowFileChooser(
+                    view: WebView,
+                    filePathCallback: ValueCallback<Array<Uri>>,
+                    fileChooserParams: WebChromeClient.FileChooserParams
+                ): Boolean = FileChooserActivity.launch(
+                    this@FloatingBrowserService,
+                    fileChooserParams.createIntent(),
+                    filePathCallback
+                )
             }
             isFocusableInTouchMode = true
             // A non-focusable overlay can receive taps, but WebView cannot ask the
@@ -156,22 +188,24 @@ class FloatingBrowserService : Service() {
 
         val bar = FrameLayout(this).apply { setBackgroundColor(Color.rgb(82, 82, 82)) }
         address.setOnTouchListener(titleBarTouch(address, bar, view, page))
-        bar.addView(address, FrameLayout.LayoutParams(-1, barHeight).apply { leftMargin = d(96); rightMargin = d(79) })
+        bar.addView(address, FrameLayout.LayoutParams(-1, barHeight).apply { leftMargin = d(108); rightMargin = d(83) })
         val left = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        left.addView(topButton("☰", Color.rgb(255, 152, 0)) { toggleMenu(view, page) })
-        left.addView(topButton("‹") { if (page.canGoBack()) page.goBack() })
+        left.addView(topButton("☰", Color.rgb(255, 152, 0), 22) { toggleMenu(view, page) })
+        left.addView(topButton("‹") {
+            if (!hideWebKeyboard(page) && page.canGoBack()) page.goBack()
+        })
         left.addView(topButton("›") { if (page.canGoForward()) page.goForward() })
-        left.addView(topButton("−") { page.zoomOut() })
-        left.addView(topButton("+") { page.zoomIn() })
-        bar.addView(left, FrameLayout.LayoutParams(d(90), barHeight, Gravity.START))
+        left.addView(topButton("−", width = 22) { changePageZoom(page, -1) })
+        left.addView(topButton("+", width = 22) { changePageZoom(page, 1) })
+        bar.addView(left, FrameLayout.LayoutParams(d(102), barHeight, Gravity.START))
 
         val right = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         right.addView(topButton("□", Color.rgb(255, 193, 7)) { toggleMaximize() })
         right.addView(View(this), LinearLayout.LayoutParams(d(4), barHeight))
-        right.addView(topButton("—", Color.rgb(76, 175, 80), 28) { minimize() })
+        right.addView(topButton("—", Color.rgb(76, 175, 80), 32) { minimize() })
         right.addView(View(this), LinearLayout.LayoutParams(d(5), barHeight))
         right.addView(topButton("×", Color.rgb(244, 67, 54)) { confirmClose(view) })
-        bar.addView(right, FrameLayout.LayoutParams(d(73), barHeight, Gravity.END))
+        bar.addView(right, FrameLayout.LayoutParams(d(77), barHeight, Gravity.END))
         view.addView(bar, FrameLayout.LayoutParams(-1, barHeight, Gravity.TOP))
 
         val handle = TextView(this).apply { text = "◢"; textSize = 18f; setTextColor(Color.DKGRAY); gravity = Gravity.CENTER }
@@ -198,8 +232,22 @@ class FloatingBrowserService : Service() {
         }
     }
 
-    private fun statusBarVisible(): Boolean =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.R || wm.currentWindowMetrics.windowInsets.isVisible(WindowInsets.Type.statusBars())
+    private fun isKeyboardVisible(view: View): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            view.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
+        ) return true
+
+        val visibleFrame = Rect()
+        view.getWindowVisibleDisplayFrame(visibleFrame)
+        return resources.displayMetrics.heightPixels - visibleFrame.bottom > d(120)
+    }
+
+    private fun hideWebKeyboard(view: View): Boolean {
+        if (!isKeyboardVisible(view)) return false
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
+            .hideSoftInputFromWindow(view.windowToken, 0)
+        return true
+    }
 
     @Suppress("DEPRECATION")
     private fun safeDisplayBounds(): Rect {
@@ -239,9 +287,6 @@ class FloatingBrowserService : Service() {
             params.height = min(params.height, safe.height())
             params.x = params.x.coerceIn(safe.left, maxOf(safe.left, safe.right - params.width))
             params.y = params.y.coerceIn(safe.top, maxOf(safe.top, safe.bottom - params.height))
-            if (!minimized && resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE && !statusBarVisible()) {
-                params.y = safe.top
-            }
         }
         if (update) current()?.let { wm.updateViewLayout(it, params) }
     }
@@ -380,6 +425,7 @@ class FloatingBrowserService : Service() {
 
     private fun titleBarTouch(title: View, bar: FrameLayout, parent: FrameLayout, page: WebView) = object : View.OnTouchListener {
         var startX = 0; var startY = 0; var downX = 0f; var downY = 0f; var armed = false
+        var dragBounds: Rect? = null
         val armMove = Runnable {
             armed = true
             bar.setBackgroundColor(Color.rgb(255, 152, 0))
@@ -387,13 +433,17 @@ class FloatingBrowserService : Service() {
         override fun onTouch(view: View, event: MotionEvent): Boolean = when (event.action) {
             MotionEvent.ACTION_DOWN -> {
                 startX = params.x; startY = params.y; downX = event.rawX; downY = event.rawY; armed = false
+                dragBounds = safeDisplayBounds()
                 titleHandler.postDelayed(armMove, 400)
                 true
             }
             MotionEvent.ACTION_MOVE -> {
                 if (armed) {
-                    params.x = startX + (event.rawX - downX).toInt()
-                    params.y = startY + (event.rawY - downY).toInt()
+                    val safe = dragBounds ?: safeDisplayBounds()
+                    params.x = (startX + (event.rawX - downX).toInt())
+                        .coerceIn(safe.left, maxOf(safe.left, safe.right - params.width))
+                    params.y = (startY + (event.rawY - downY).toInt())
+                        .coerceIn(safe.top, maxOf(safe.top, safe.bottom - params.height))
                     root?.let { wm.updateViewLayout(it, params) }
                 } else if (abs(event.rawX - downX) > d(6) || abs(event.rawY - downY) > d(6)) {
                     titleHandler.removeCallbacks(armMove)
@@ -402,6 +452,7 @@ class FloatingBrowserService : Service() {
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 titleHandler.removeCallbacks(armMove)
+                dragBounds = null
                 bar.setBackgroundColor(Color.rgb(82, 82, 82))
                 if (armed) saveGeometry() else if (event.action == MotionEvent.ACTION_UP) urlEditor(parent, page)
                 true
@@ -419,7 +470,12 @@ class FloatingBrowserService : Service() {
         }
         val dismiss = View(this).apply { tag = "menu_dismiss" }
         val menu = LinearLayout(this).apply {
-            tag = "menu"; orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.rgb(238, 238, 238))
+            tag = "menu"; orientation = LinearLayout.VERTICAL
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.rgb(38, 42, 48))
+                cornerRadius = d(4).toFloat()
+                setStroke(d(1), Color.rgb(86, 94, 104))
+            }
             elevation = d(8).toFloat()
         }
         fun closeMenu() {
@@ -428,19 +484,20 @@ class FloatingBrowserService : Service() {
         }
         dismiss.setOnClickListener { closeMenu() }
         fun item(name: String, f: () -> Unit) = TextView(this).apply {
-            text = name; textSize = 14f; setTextColor(Color.DKGRAY); gravity = Gravity.CENTER_VERTICAL
+            text = name; textSize = 14f; setTextColor(Color.rgb(235, 238, 242)); gravity = Gravity.CENTER_VERTICAL
+            setPadding(d(8), 0, d(8), 0)
             setOnClickListener { f(); closeMenu() }
             menu.addView(this, LinearLayout.LayoutParams(d(180), d(34)))
         }
         item("Home") { loadHome(page) }
-        item("Back") { if (page.canGoBack()) page.goBack() }
+        item("Back") { if (!hideWebKeyboard(page) && page.canGoBack()) page.goBack() }
         item("Forward") { if (page.canGoForward()) page.goForward() }
         item("Reload") { page.reload() }
         item("Enter URL") { urlEditor(parent, page) }
         item("Add bookmark") { bookmarkEditor(parent, page) }
         item("Open in default browser") { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(page.url ?: "https://www.google.com")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         menu.addView(CheckBox(this).apply {
-            text = "Desktop mode"; textSize = 14f; setTextColor(Color.DKGRAY); isChecked = desktop
+            text = "Desktop mode"; textSize = 14f; setTextColor(Color.rgb(235, 238, 242)); isChecked = desktop
             setPadding(d(4), 0, 0, 0)
             setOnCheckedChangeListener { _, checked ->
                 desktop = checked
@@ -450,7 +507,7 @@ class FloatingBrowserService : Service() {
             }
         }, LinearLayout.LayoutParams(d(180), d(34)))
         menu.addView(CheckBox(this).apply {
-            text = "Reload on rotate"; textSize = 14f; setTextColor(Color.DKGRAY); isChecked = reloadOnRotate
+            text = "Reload on rotate"; textSize = 14f; setTextColor(Color.rgb(235, 238, 242)); isChecked = reloadOnRotate
             setPadding(d(4), 0, 0, 0)
             setOnCheckedChangeListener { _, checked ->
                 reloadOnRotate = checked
@@ -459,11 +516,29 @@ class FloatingBrowserService : Service() {
         }, LinearLayout.LayoutParams(d(180), d(34)))
         parent.addView(dismiss, FrameLayout.LayoutParams(-1, -1))
         parent.addView(menu, FrameLayout.LayoutParams(d(180), -2, Gravity.TOP or Gravity.START).apply { leftMargin = d(5); topMargin = barHeight })
+        menu.alpha = 0f
+        menu.translationY = -d(6).toFloat()
+        menu.animate().alpha(1f).translationY(0f).setDuration(180)
+            .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
     }
 
     private fun desktopUserAgent(): String {
         val default = WebSettings.getDefaultUserAgent(this)
         return if (desktop) default.replace("Android", "X11; Linux x86_64") else default
+    }
+
+    private fun changePageZoom(page: WebView, direction: Int) {
+        val currentIndex = pageZoomLevels.indexOf(pageZoomPercent)
+        val nextIndex = (currentIndex + direction).coerceIn(0, pageZoomLevels.lastIndex)
+        pageZoomPercent = pageZoomLevels[nextIndex]
+        applyPageZoom(page)
+    }
+
+    private fun applyPageZoom(page: WebView) {
+        page.evaluateJavascript(
+            "document.documentElement.style.zoom = '$pageZoomPercent%';",
+            null
+        )
     }
 
     private fun confirmClose(parent: FrameLayout) {
@@ -496,31 +571,40 @@ class FloatingBrowserService : Service() {
         if (old != null) return
         val priorFlags = params.flags
         val input = EditText(this).apply {
-            tag = "url_editor"; setSingleLine(true); setText(page.url); selectAll(); textSize = 12f; gravity = Gravity.CENTER_VERTICAL
+            tag = "url_editor"; setSingleLine(true); imeOptions = EditorInfo.IME_ACTION_SEARCH
+            setText(page.url); selectAll(); textSize = 12f; gravity = Gravity.CENTER_VERTICAL
             includeFontPadding = false; setPadding(0, 0, 0, 0)
             setTextColor(Color.WHITE); setHintTextColor(Color.LTGRAY); setBackgroundColor(Color.rgb(70, 70, 70))
         }
+        var editorOpen = true
         fun close() {
+            if (!editorOpen) return
+            editorOpen = false
+            input.setOnFocusChangeListener(null)
+            (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
+                .hideSoftInputFromWindow(input.windowToken, 0)
             bar.removeView(input)
             address.visibility = View.VISIBLE
             params.flags = priorFlags
             wm.updateViewLayout(parent, params)
         }
         fun submit() {
+            if (!editorOpen) return
             val typed = input.text.toString().trim()
             val url = when {
+                typed.isEmpty() -> null
                 typed.startsWith("http://") || typed.startsWith("https://") -> typed
                 typed.contains('.') && !typed.any { it.isWhitespace() } -> "https://$typed"
                 else -> Uri.Builder().scheme("https").authority("www.google.com")
                     .appendPath("search").appendQueryParameter("q", typed).build().toString()
             }
-            page.loadUrl(url)
             close()
+            if (url != null) page.loadUrl(url)
         }
         input.setOnEditorActionListener { _, _, _ -> submit(); true }
         input.setOnFocusChangeListener { _, focused -> if (!focused) close() }
         address.visibility = View.GONE
-        bar.addView(input, FrameLayout.LayoutParams(-1, barHeight).apply { leftMargin = d(96); rightMargin = d(79) })
+        bar.addView(input, FrameLayout.LayoutParams(-1, barHeight).apply { leftMargin = d(108); rightMargin = d(83) })
         params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
         wm.updateViewLayout(parent, params)
         input.requestFocus()
@@ -554,7 +638,7 @@ class FloatingBrowserService : Service() {
                 <tr><th>Action</th><th>How</th></tr>
                 <tr><td>Move the window</td><td>Long press and drag the top strip/title bar</td></tr>
                 <tr><td>Resize</td><td>Drag the bottom-right corner handle</td></tr>
-                <tr><td>Zoom</td><td>Zoom +/- buttons at the top left</td></tr>
+                <tr><td>Zoom</td><td>Zoom +/- buttons at the top left (25%–500%)</td></tr>
                 <tr><td>Menu</td><td>Menu button at the top left</td></tr>
                 <tr><td>Minimize</td><td>Button at the top right; becomes a draggable bubble</td></tr>
                 <tr><td>Close</td><td>X button at the top right</td></tr>
@@ -773,6 +857,7 @@ class FloatingBrowserService : Service() {
     override fun onDestroy() {
         bubbleHandler.removeCallbacksAndMessages(null)
         titleHandler.removeCallbacksAndMessages(null)
+        FileChooserActivity.cancelPending()
         CookieManager.getInstance().flush()
         saveGeometry()
         if (minimized) bubble?.let { wm.removeView(it) } else root?.let { wm.removeView(it) }
@@ -785,6 +870,69 @@ class FloatingBrowserService : Service() {
         TileService.requestListeningState(this, ComponentName(this, FloatingBrowserTileService::class.java))
     }
     private fun createChannel() { (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(NotificationChannel("floating_browser", "Floating browser", NotificationManager.IMPORTANCE_LOW)) }
+}
+
+class FileChooserActivity : Activity() {
+    companion object {
+        private const val REQUEST_FILE = 1
+        private var pendingCallback: ValueCallback<Array<Uri>>? = null
+        private var pendingIntent: Intent? = null
+
+        fun launch(
+            context: Context,
+            chooserIntent: Intent,
+            callback: ValueCallback<Array<Uri>>
+        ): Boolean {
+            cancelPending()
+            pendingCallback = callback
+            pendingIntent = chooserIntent
+            return try {
+                context.startActivity(
+                    Intent(context, FileChooserActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                true
+            } catch (_: ActivityNotFoundException) {
+                cancelPending()
+                Toast.makeText(context, "Unable to open file picker", Toast.LENGTH_SHORT).show()
+                false
+            }
+        }
+
+        fun cancelPending() {
+            pendingCallback?.onReceiveValue(null)
+            pendingCallback = null
+            pendingIntent = null
+        }
+    }
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        val chooserIntent = pendingIntent
+        if (chooserIntent == null) {
+            finish()
+            return
+        }
+        try {
+            startActivityForResult(chooserIntent, REQUEST_FILE)
+        } catch (_: ActivityNotFoundException) {
+            cancelPending()
+            Toast.makeText(this, "Unable to open file picker", Toast.LENGTH_SHORT).show()
+            finish()
+        }
+    }
+
+    @Deprecated("Deprecated in Android")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_FILE) return
+        val result = WebChromeClient.FileChooserParams.parseResult(resultCode, data)
+        val callback = pendingCallback
+        pendingCallback = null
+        pendingIntent = null
+        callback?.onReceiveValue(result)
+        finish()
+    }
 }
 
 private class BubbleView(context: Context) : View(context) {
