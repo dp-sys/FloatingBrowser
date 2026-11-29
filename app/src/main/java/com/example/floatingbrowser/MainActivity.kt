@@ -653,15 +653,15 @@ class FloatingBrowserService : Service() {
                 setColor(fill)
                 setStroke(d(1), border)
             }
-        actions.addView(button("No", Color.WHITE) { dismiss() }.apply {
-            textSize = 15f
-            setTypeface(android.graphics.Typeface.DEFAULT_BOLD)
-            background = actionBackground(Color.rgb(46, 125, 50), Color.rgb(27, 94, 32))
-        }, LinearLayout.LayoutParams(0, d(38), 1f))
         actions.addView(button("Close", Color.WHITE) { stopSelf() }.apply {
             textSize = 15f
             setTypeface(android.graphics.Typeface.DEFAULT_BOLD)
             background = actionBackground(Color.rgb(183, 28, 28), Color.rgb(142, 20, 20))
+        }, LinearLayout.LayoutParams(0, d(38), 1f))
+        actions.addView(button("No", Color.WHITE) { dismiss() }.apply {
+            textSize = 15f
+            setTypeface(android.graphics.Typeface.DEFAULT_BOLD)
+            background = actionBackground(Color.rgb(46, 125, 50), Color.rgb(27, 94, 32))
         }, LinearLayout.LayoutParams(0, d(38), 1f))
         panel.addView(actions, LinearLayout.LayoutParams(-1, d(38)))
         parent.addView(dim, FrameLayout.LayoutParams(-1, -1))
@@ -818,8 +818,8 @@ class FloatingBrowserService : Service() {
                 """
             <div class="bookmark-row">
               <a class="bookmark" href="${safe(url)}">${safe(name)}</a>
-              <details class="bookmark-options" ontoggle="bookmarkOptionsToggled(this)">
-                <summary aria-label="Bookmark options"></summary>
+              <details class="bookmark-options disclosure">
+                <summary aria-label="Bookmark options" onclick="toggleDisclosure(event,this.parentElement)"></summary>
                 <div class="bookmark-actions">
                   <div class="bookmark-url-display" title="${safe(url)}">${safe(url)}</div>
                   <input class="bookmark-url-input" value="${safe(url)}" disabled hidden>
@@ -836,8 +836,9 @@ class FloatingBrowserService : Service() {
             }
         }.ifEmpty { "<div class=\"empty\">No bookmarks saved.</div>" }
         val help = """
-            <details class="help">
-              <summary>How to use this app?</summary>
+            <details class="help disclosure">
+              <summary onclick="toggleDisclosure(event,this.parentElement)">How to use this app?</summary>
+              <div class="help-content">
               <table>
                 <tr><th>Action</th><th>How</th></tr>
                 <tr><td>Move the window</td><td>Long press and drag the top strip/title bar</td></tr>
@@ -847,6 +848,7 @@ class FloatingBrowserService : Service() {
                 <tr><td>Minimize</td><td>Button at the top right; becomes a draggable bubble</td></tr>
                 <tr><td>Close</td><td>X button at the top right</td></tr>
               </table>
+              </div>
             </details>
         """.trimIndent()
         val html = """
@@ -865,6 +867,9 @@ class FloatingBrowserService : Service() {
                 border-right:1.5px solid #555555; border-bottom:1.5px solid #555555;
                 transform:translateY(-50%) rotate(45deg); transition:transform 160ms ease; }
               .help[open] summary::after { transform:translateY(-50%) rotate(225deg); }
+              .help-content { display:block; max-height:0; overflow:hidden; opacity:0;
+                transition:max-height 180ms ease, opacity 160ms ease; }
+              .help[open] .help-content { max-height:240px; opacity:1; }
               .help table { width:100%; margin-top:8px; border-collapse:collapse; text-align:left; font-size:12px; }
               .help th, .help td { padding:4px 3px; vertical-align:top; border-top:1px solid #eeeeee; }
               .help th:first-child, .help td:first-child { width:34%; }
@@ -883,7 +888,11 @@ class FloatingBrowserService : Service() {
               .bookmark-options[open] summary::after { transform:translateY(2px) rotate(225deg); }
               .bookmark-actions { position:absolute; top:calc(100% + 2px); right:0; z-index:6; display:flex; flex-direction:column;
                 gap:8px; width:min(80vw,320px); max-width:calc(100vw - 16px); padding:9px; background:#ffffff;
-                border-radius:8px; box-shadow:0 2px 8px rgba(0,0,0,.22); }
+                border-radius:8px; box-shadow:0 2px 8px rgba(0,0,0,.22); visibility:hidden; opacity:0;
+                transform:translateY(-6px); transition:opacity 180ms ease, transform 180ms ease, visibility 0s linear 180ms; }
+              .bookmark-options:not([open]) > .bookmark-actions { display:flex; }
+              .bookmark-options[open] > .bookmark-actions { visibility:visible; opacity:1; transform:translateY(0);
+                transition-delay:0s; }
               .bookmark-url-display { width:100%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
                 padding:8px; color:#303030; background:#f4f4f4; border:1px solid #dddddd; border-radius:4px; }
               .bookmark-url-input { width:100%; padding:8px; color:#303030; background:#ffffff;
@@ -925,10 +934,38 @@ class FloatingBrowserService : Service() {
                 panel.querySelector(".bookmark-save").hidden = true;
                 panel.querySelector(".bookmark-cancel").hidden = true;
               }
-              function bookmarkOptionsToggled(details) {
-                if (details.open) return;
+              var pendingDisclosure = null;
+              var pendingDisclosureTimer = null;
+              function closeDisclosure(details) {
                 var cancelButton = details.querySelector(".bookmark-cancel");
                 if (cancelButton && !cancelButton.hidden) cancelBookmark(cancelButton);
+                details.open = false;
+                if (pendingDisclosureTimer !== null) clearTimeout(pendingDisclosureTimer);
+                pendingDisclosureTimer = setTimeout(function () {
+                  pendingDisclosureTimer = null;
+                  var next = pendingDisclosure;
+                  pendingDisclosure = null;
+                  if (next) next.open = true;
+                }, 180);
+              }
+              function toggleDisclosure(event, details) {
+                event.preventDefault();
+                if (details.open) {
+                  pendingDisclosure = null;
+                  closeDisclosure(details);
+                  return;
+                }
+                if (pendingDisclosureTimer !== null) {
+                  pendingDisclosure = details;
+                  return;
+                }
+                var previous = document.querySelector("details.disclosure[open]");
+                if (previous && previous !== details) {
+                  closeDisclosure(previous);
+                  pendingDisclosure = details;
+                  return;
+                }
+                details.open = true;
               }
               function saveBookmark(button, index) {
                 var panel = button.closest(".bookmark-actions");
@@ -953,25 +990,31 @@ class FloatingBrowserService : Service() {
               <title>$CALCULATOR_NAME</title>
               <style>
                 * { box-sizing:border-box; }
-                body { margin:0; padding:14px; background:#f4f4f4; color:#303030; font-family:sans-serif; }
-                .calculator { max-width:420px; margin:0 auto; padding:12px; background:#ffffff; border-radius:8px;
+                html, body { width:100%; height:100%; overflow:hidden; }
+                body { margin:0; padding:10px; background:#f4f4f4; color:#303030; font-family:sans-serif; }
+                .calculator { width:100%; max-width:420px; height:100%; min-height:0; margin:0 auto; padding:10px;
+                  display:flex; flex-direction:column; background:#ffffff; border-radius:8px;
                   box-shadow:0 1px 4px rgba(0,0,0,.12); }
-                header { display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; }
+                header { display:flex; flex:0 0 auto; align-items:center; justify-content:space-between; margin-bottom:6px; }
                 header a { color:#1976d2; font-size:12px; text-decoration:none; }
                 header strong { font-size:14px; }
-                .history { min-height:20px; max-height:112px; overflow:auto; margin:0 0 8px; }
-                .history-entry { padding:2px 0; color:#a0a0a0; font-size:11px; text-align:right;
+                .history { flex:0 1 90px; height:90px; max-height:90px; min-height:0; overflow-y:auto; margin:0 0 6px; }
+                .history-entry { padding:2px 0; color:#a0a0a0; font-size:11px; line-height:14px; text-align:right;
                   overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
-                .history-status { color:#b36b00; font-size:10px; text-align:right; }
-                #display { width:100%; height:42px; margin-bottom:8px; padding:6px 9px; border:1px solid #dddddd;
+                .history-status { flex:0 0 12px; min-height:12px; color:#b36b00; font-size:10px; text-align:right; }
+                form { display:flex; flex:1; min-height:0; flex-direction:column; margin:0; }
+                #display { width:100%; height:42px; flex:0 0 42px; margin-bottom:6px; padding:6px 9px; border:1px solid #dddddd;
                   border-radius:5px; background:#fafafa; color:#222222; font-size:20px; text-align:right; }
-                .keys { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
-                .keys button { min-height:40px; border:0; border-radius:5px; background:#eeeeee; color:#303030;
+                .keys { display:grid; flex:1; min-height:0; grid-template-columns:repeat(4,1fr);
+                  grid-template-rows:repeat(5,minmax(0,1fr)); gap:6px; }
+                .keys button { width:100%; height:100%; min-height:0; padding:0; border:0; border-radius:5px;
+                  background:#eeeeee; color:#303030;
                   font-size:16px; }
                 .keys .operator { background:#e8eef5; color:#2465a8; }
                 .keys .clear { background:#fce8e6; color:#b3261e; }
                 .keys .equals { background:#1976d2; color:#ffffff; }
-                .error { min-height:16px; padding-top:4px; color:#b3261e; font-size:11px; text-align:right; }
+                .error { flex:0 0 16px; min-height:16px; overflow:hidden; padding-top:4px; color:#b3261e;
+                  font-size:11px; text-align:right; white-space:nowrap; text-overflow:ellipsis; }
               </style>
             </head><body>
               <main class="calculator">
@@ -982,7 +1025,7 @@ class FloatingBrowserService : Service() {
                 <div id="history" class="history"></div>
                 <div id="history-status" class="history-status"></div>
                 <form onsubmit="calculate(); return false;">
-                  <input id="display" type="text" inputmode="decimal" autocomplete="off" aria-label="Calculation">
+                  <input id="display" type="text" inputmode="none" autocomplete="off" aria-label="Calculation" readonly>
                   <div class="keys">
                     <button class="clear" type="button" onclick="clearDisplay()">C</button>
                     <button class="operator" type="button" onclick="insertPair()">()</button>
@@ -1015,7 +1058,7 @@ class FloatingBrowserService : Service() {
                 var calculationHistory = [];
                 try {
                   var storedHistory = JSON.parse(localStorage.getItem("calculator-lite-history") || "[]");
-                  if (Array.isArray(storedHistory)) calculationHistory = storedHistory;
+                  if (Array.isArray(storedHistory)) calculationHistory = storedHistory.slice(0, 100);
                 } catch (error) {
                   historyStatus.textContent = "Could not read saved calculation history";
                 }
@@ -1131,8 +1174,9 @@ class FloatingBrowserService : Service() {
                     var result = evaluateExpression(expressionText);
                     document.getElementById("error").textContent = "";
                     calculationHistory.unshift({ expression: expressionText, result: result });
-                    calculationHistory = calculationHistory.slice(0, 10);
+                    calculationHistory = calculationHistory.slice(0, 100);
                     renderHistory();
+                    historyElement.scrollTop = 0;
                     try {
                       localStorage.setItem("calculator-lite-history", JSON.stringify(calculationHistory));
                       historyStatus.textContent = "";
