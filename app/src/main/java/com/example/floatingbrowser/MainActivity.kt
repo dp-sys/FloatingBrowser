@@ -866,10 +866,10 @@ class FloatingBrowserService : Service() {
               .help summary::after { content:""; position:absolute; top:50%; right:2px; width:6px; height:6px;
                 border-right:1.5px solid #555555; border-bottom:1.5px solid #555555;
                 transform:translateY(-50%) rotate(45deg); transition:transform 160ms ease; }
-              .help[open] summary::after { transform:translateY(-50%) rotate(225deg); }
-              .help-content { display:block; max-height:0; overflow:hidden; opacity:0;
-                transition:max-height 180ms ease, opacity 160ms ease; }
-              .help[open] .help-content { max-height:240px; opacity:1; }
+              .help.expanded summary::after { transform:translateY(-50%) rotate(225deg); }
+              .help-content { display:block; max-height:0; overflow:hidden; opacity:0; transform:translateY(-6px);
+                transition:max-height 220ms ease, opacity 180ms ease, transform 180ms ease; }
+              .help.expanded .help-content { max-height:400px; opacity:1; transform:translateY(0); }
               .help table { width:100%; margin-top:8px; border-collapse:collapse; text-align:left; font-size:12px; }
               .help th, .help td { padding:4px 3px; vertical-align:top; border-top:1px solid #eeeeee; }
               .help th:first-child, .help td:first-child { width:34%; }
@@ -885,13 +885,13 @@ class FloatingBrowserService : Service() {
               .bookmark-options summary::-webkit-details-marker { display:none; }
               .bookmark-options summary::after { content:""; width:8px; height:8px; border-right:2px solid #555555;
                 border-bottom:2px solid #555555; transform:translateY(-2px) rotate(45deg); transition:transform 160ms ease; }
-              .bookmark-options[open] summary::after { transform:translateY(2px) rotate(225deg); }
+              .bookmark-options.expanded summary::after { transform:translateY(2px) rotate(225deg); }
               .bookmark-actions { position:absolute; top:calc(100% + 2px); right:0; z-index:6; display:flex; flex-direction:column;
                 gap:8px; width:min(80vw,320px); max-width:calc(100vw - 16px); padding:9px; background:#ffffff;
                 border-radius:8px; box-shadow:0 2px 8px rgba(0,0,0,.22); visibility:hidden; opacity:0;
                 transform:translateY(-6px); transition:opacity 180ms ease, transform 180ms ease, visibility 0s linear 180ms; }
-              .bookmark-options:not([open]) > .bookmark-actions { display:flex; }
-              .bookmark-options[open] > .bookmark-actions { visibility:visible; opacity:1; transform:translateY(0);
+              .bookmark-options:not(.expanded) > .bookmark-actions { display:flex; }
+              .bookmark-options.expanded > .bookmark-actions { visibility:visible; opacity:1; transform:translateY(0);
                 transition-delay:0s; }
               .bookmark-url-display { width:100%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
                 padding:8px; color:#303030; background:#f4f4f4; border:1px solid #dddddd; border-radius:4px; }
@@ -935,37 +935,53 @@ class FloatingBrowserService : Service() {
                 panel.querySelector(".bookmark-cancel").hidden = true;
               }
               var pendingDisclosure = null;
-              var pendingDisclosureTimer = null;
+              var closingDisclosure = null;
+              var disclosureTimer = null;
+              function openDisclosure(details) {
+                details.open = true;
+                details.querySelector(".help-content, .bookmark-actions").getBoundingClientRect();
+                details.classList.add("expanded");
+              }
               function closeDisclosure(details) {
                 var cancelButton = details.querySelector(".bookmark-cancel");
                 if (cancelButton && !cancelButton.hidden) cancelBookmark(cancelButton);
-                details.open = false;
-                if (pendingDisclosureTimer !== null) clearTimeout(pendingDisclosureTimer);
-                pendingDisclosureTimer = setTimeout(function () {
-                  pendingDisclosureTimer = null;
+                details.classList.remove("expanded");
+                closingDisclosure = details;
+                disclosureTimer = setTimeout(function () {
+                  closingDisclosure.open = false;
+                  closingDisclosure = null;
+                  disclosureTimer = null;
                   var next = pendingDisclosure;
                   pendingDisclosure = null;
-                  if (next) next.open = true;
-                }, 180);
+                  if (next) openDisclosure(next);
+                }, 220);
               }
               function toggleDisclosure(event, details) {
                 event.preventDefault();
-                if (details.open) {
+                if (details.classList.contains("expanded")) {
                   pendingDisclosure = null;
                   closeDisclosure(details);
                   return;
                 }
-                if (pendingDisclosureTimer !== null) {
+                if (details.open) {
+                  clearTimeout(disclosureTimer);
+                  disclosureTimer = null;
+                  closingDisclosure = null;
+                  pendingDisclosure = null;
+                  details.classList.add("expanded");
+                  return;
+                }
+                if (disclosureTimer !== null) {
                   pendingDisclosure = details;
                   return;
                 }
-                var previous = document.querySelector("details.disclosure[open]");
+                var previous = document.querySelector("details.disclosure.expanded");
                 if (previous && previous !== details) {
                   closeDisclosure(previous);
                   pendingDisclosure = details;
                   return;
                 }
-                details.open = true;
+                openDisclosure(details);
               }
               function saveBookmark(button, index) {
                 var panel = button.closest(".bookmark-actions");
@@ -983,6 +999,13 @@ class FloatingBrowserService : Service() {
 
     private fun loadCalculator(page: WebView) {
         internalPage = InternalPage.CALCULATOR
+        if (!maximized && !minimized && params.height < minimumWindowHeight()) {
+            params.height = minimumWindowHeight()
+            val safe = safeDisplayBounds()
+            params.y = params.y.coerceIn(safe.top, maxOf(safe.top, safe.bottom - params.height))
+            root?.let { wm.updateViewLayout(it, params) }
+            saveGeometry()
+        }
         val html = """
             <!doctype html>
             <html><head>
@@ -1076,10 +1099,25 @@ class FloatingBrowserService : Service() {
                 function insertValue(value) {
                   var start = display.selectionStart || 0;
                   var end = display.selectionEnd || 0;
-                  display.value = display.value.slice(0, start) + value + display.value.slice(end);
+                  var before = display.value.slice(0, start);
+                  var after = display.value.slice(end);
+                  var nextValue = before + value + after;
+                  if (isOperator(value) && hasConsecutiveOperators(nextValue)) {
+                    document.getElementById("error").textContent = "Use one operator at a time";
+                    return;
+                  }
+                  display.value = nextValue;
                   display.setSelectionRange(start + value.length, start + value.length);
                   display.focus();
                   document.getElementById("error").textContent = "";
+                }
+
+                function isOperator(value) {
+                  return /^[+\-*\/%×÷]$/.test(value);
+                }
+
+                function hasConsecutiveOperators(value) {
+                  return /[+\-*\/%×÷]{2,}/.test(value);
                 }
 
                 function insertPair() {
@@ -1100,12 +1138,20 @@ class FloatingBrowserService : Service() {
                   var start = display.selectionStart || 0;
                   var end = display.selectionEnd || 0;
                   if (start === end && start > 0) start--;
-                  display.value = display.value.slice(0, start) + display.value.slice(end);
+                  var nextValue = display.value.slice(0, start) + display.value.slice(end);
+                  if (hasConsecutiveOperators(nextValue)) {
+                    document.getElementById("error").textContent = "Use one operator at a time";
+                    return;
+                  }
+                  display.value = nextValue;
                   display.setSelectionRange(start, start);
                   display.focus();
                 }
 
                 function evaluateExpression(source) {
+                  if (hasConsecutiveOperators(source)) {
+                    throw new Error("Use one operator at a time");
+                  }
                   var text = source.replace(/×/g, "*").replace(/÷/g, "/");
                   var position = 0;
                   function skipSpaces() {
@@ -1319,7 +1365,7 @@ class FloatingBrowserService : Service() {
                 if (resize) {
                     val minWidth = minOf(d(200), safeDisplayBounds().width())
                     params.width = maxOf(minWidth, w + (e.rawX - downX).toInt())
-                    params.height = maxOf(d(180), h + (e.rawY - downY).toInt())
+                    params.height = maxOf(minimumWindowHeight(), h + (e.rawY - downY).toInt())
                 } else {
                     params.x = x + (e.rawX - downX).toInt()
                     if (minimized && resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
@@ -1346,6 +1392,11 @@ class FloatingBrowserService : Service() {
             else -> true
         }
     })
+    private fun minimumWindowHeight(): Int {
+        val requestedHeight = if (internalPage == InternalPage.CALCULATOR) d(400) else d(180)
+        return minOf(requestedHeight, safeDisplayBounds().height())
+    }
+
     private fun current(): View? = if (minimized) bubble else root
     private fun minimize() {
         val browser = root ?: return
