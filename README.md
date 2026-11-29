@@ -14,6 +14,7 @@ A tiny, lightweight floating browser for Android. It opens a resizable web windo
 - Top right: minimize to a small bubble, and close
 - Resizable from the bottom-right corner handle
 - No ads, no trackers, no extra libraries
+- Not even 1mb.
 
 ## Download
 
