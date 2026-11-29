@@ -1021,13 +1021,14 @@ class FloatingBrowserService : Service() {
                 header { display:flex; flex:0 0 auto; align-items:center; justify-content:space-between; margin-bottom:6px; }
                 header a { color:#1976d2; font-size:12px; text-decoration:none; }
                 header strong { font-size:14px; }
-                .history { flex:0 1 90px; height:90px; max-height:90px; min-height:0; overflow-y:auto; margin:0 0 6px; }
+                .history { flex:0 0 36px; height:36px; max-height:36px; min-height:0; overflow-y:auto; margin:0 0 2px; }
                 .history-entry { padding:2px 0; color:#a0a0a0; font-size:11px; line-height:14px; text-align:right;
                   overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
-                .history-status { flex:0 0 12px; min-height:12px; color:#b36b00; font-size:10px; text-align:right; }
+                .history-status { flex:0 0 0; min-height:0; color:#b36b00; font-size:10px; text-align:right; }
+                .history-status:not(:empty) { flex-basis:12px; min-height:12px; }
                 form { display:flex; flex:1; min-height:0; flex-direction:column; margin:0; }
-                #display { width:100%; height:42px; flex:0 0 42px; margin-bottom:6px; padding:6px 9px; border:1px solid #dddddd;
-                  border-radius:5px; background:#fafafa; color:#222222; font-size:20px; text-align:right; }
+                #display { width:100%; height:34px; flex:0 0 34px; margin-bottom:4px; padding:4px 8px; border:1px solid #dddddd;
+                  border-radius:5px; background:#fafafa; color:#222222; font-size:17px; text-align:right; }
                 .keys { display:grid; flex:1; min-height:0; grid-template-columns:repeat(4,1fr);
                   grid-template-rows:repeat(5,minmax(0,1fr)); gap:6px; }
                 .keys button { width:100%; height:100%; min-height:0; padding:0; border:0; border-radius:5px;
