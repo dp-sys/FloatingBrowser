@@ -845,12 +845,14 @@ class FloatingBrowserService : Service() {
               .bookmark { display:block; min-width:0; margin:0; padding:10px 50px 10px 12px; background:#ffffff; color:#303030;
                 text-decoration:none; font-size:14px; border-radius:8px; border-left:4px solid #f59e0b;
                 box-shadow:0 1px 3px rgba(0,0,0,.12); }
-              .bookmark-options { position:absolute; top:0; right:0; width:38px; margin:0; }
+              .bookmark-options { position:absolute; top:0; right:0; width:38px; margin:0;
+                border-radius:0 8px 8px 0; box-shadow:0 1px 3px rgba(0,0,0,.12); }
               .bookmark-options summary { display:flex; width:38px; height:38px; align-items:center; justify-content:center;
                 cursor:pointer; list-style:none; color:#303030; background:#ffffff; border-radius:0 8px 8px 0; }
               .bookmark-options summary::-webkit-details-marker { display:none; }
-              .bookmark-options summary::after { content:"⌄"; }
-              .bookmark-options[open] summary::after { content:"⌃"; }
+              .bookmark-options summary::after { content:""; width:8px; height:8px; border-right:2px solid #555555;
+                border-bottom:2px solid #555555; transform:translateY(-2px) rotate(45deg); transition:transform 160ms ease; }
+              .bookmark-options[open] summary::after { transform:translateY(2px) rotate(225deg); }
               .bookmark-actions { position:absolute; top:calc(100% + 2px); right:0; z-index:6; display:flex; flex-direction:column;
                 gap:8px; width:min(80vw,320px); max-width:calc(100vw - 16px); padding:9px; background:#ffffff;
                 border-radius:8px; box-shadow:0 2px 8px rgba(0,0,0,.22); }
