@@ -25,9 +25,9 @@ A tiny, lightweight floating browser for Android. It opens a resizable web windo
 - No ads, no trackers, no extra libraries
 - Not even 1mb.
 
-## Download
+# Download
 
-Get the latest APK from the [Releases](../../releases) page.
+### Get the latest APK from the [Releases](../../releases) page.
 
 1. Download `Floating Browser.apk`.
 2. Open it on your phone and allow **Install unknown apps** if asked.
