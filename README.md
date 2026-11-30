@@ -4,6 +4,15 @@
 --- 
 A tiny, lightweight floating browser for Android. It opens a resizable web window over any other app, with almost no UI chrome so the page gets the space.
 
+## Images
+<p align="center">
+  <img src="screenshots/i1.jpg" width="85%" />
+</p>
+<p align="center">
+  <img src="screenshots/i2.jpg" width="40%" />
+  <img src="screenshots/i3.jpg" width="40%" />
+</p>
+
 ## Features
 
 - Floating window over other apps (Display over other apps)
@@ -35,15 +44,6 @@ Get the latest APK from the [Releases](../../releases) page.
 | Menu | Menu button at the top left |
 | Minimize | Button at the top right, becomes a draggable bubble |
 | Close | X button at the top right |
-
-## Images
-<p align="center">
-  <img src="screenshots/i1.jpg" width="85%" />
-</p>
-<p align="center">
-  <img src="screenshots/i2.jpg" width="40%" />
-  <img src="screenshots/i3.jpg" width="40%" />
-</p>
 
 ## Requirements
 
